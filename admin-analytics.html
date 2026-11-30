@@ -550,6 +550,21 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
     <button class="btn" style="width:100%;margin-top:10px" onclick="onDryRun()">[ DRY-RUN PREVIEW ]</button>
   </div>
 
+  <div class="sidebar-card" id="edit-tg-card" style="display:none">
+    <h3>// ПРАВКА В TELEGRAM</h3>
+    <div class="help">Сохраняет черновик и тихо меняет уже опубликованные сообщения на месте: обложку, подписи и текст секций. Новых сообщений и уведомлений нет, в Telegram появится пометка «изменено». Языки берутся из чекбоксов RU/EN выше.</div>
+    <div style="margin-top:8px">
+      <label style="font-size:11px;display:flex;gap:6px;align-items:center;cursor:pointer">
+        <input type="checkbox" id="cb-edit-replace-charts">
+        <span>Заменить графики</span>
+      </label>
+    </div>
+    <div class="field" style="margin-top:8px"><label>СЕКЦИИ С ГРАФИКАМИ (НОМЕРА)</label>
+      <input type="text" id="f-edit-chart-sections" placeholder="пусто = все, напр. 4, 10"></div>
+    <button id="btn-edit-tg" class="btn" style="width:100%;margin-top:10px" onclick="onEditTg()">[ ПРАВИТЬ В TELEGRAM ]</button>
+    <div id="edit-tg-result" class="help" style="margin-top:8px;white-space:pre-line"></div>
+  </div>
+
   <div class="sidebar-card">
     <h3>// ПРЕДПРОСМОТР</h3>
     <button id="btn-preview-ru" class="btn" style="display:block;width:100%;text-align:center;margin-bottom:6px" onclick="onPreview('ru')">[ ПРЕДПРОСМОТР RU → belfed.ru ]</button>
@@ -684,6 +699,7 @@ function setDestination(dest) {
   btnTl.querySelector('.dot').classList.toggle('idle', !isTl);
   document.getElementById('timeline-fields').style.display = isTl ? 'block' : 'none';
   document.getElementById('report-fields').style.display = isTl ? 'none' : 'block';
+  updateEditTgCard();
   // Timeline shows RU + EN side-by-side on one page, so the RU/EN tab switch is hidden.
   const langTabs = document.querySelector('.lang-tabs');
   if (langTabs) langTabs.style.display = isTl ? 'none' : 'flex';
@@ -1369,6 +1385,7 @@ function renderStatus() {
   }
 
   document.getElementById('btn-delete').disabled = !state.id || state.status === 'published';
+  updateEditTgCard();
   if (typeof updatePublishHint === 'function') updatePublishHint();
 }
 
@@ -2726,6 +2743,101 @@ async function onSaveDraft() {
   }
   await syncFromBackend(r.data.report_id);
   showTopMsg('Сохранено ✓', 'ok');
+}
+
+// v46: тихая правка опубликованного отчёта (analytics-edit-tg v7 через analytics-admin-action v21).
+// Номера секций в поле 1-based, как в редакторе; в функцию уходят позиции (0-based).
+function parseEditChartSections(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt) return { positions: null };
+  const parts = txt.split(/[\s,;]+/).filter(Boolean);
+  const nums = [];
+  for (const p of parts) {
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 1) return { error: 'Номера секций: целые числа от 1, через запятую.' };
+    if (!nums.includes(n - 1)) nums.push(n - 1);
+  }
+  return { positions: nums.sort((a, b) => a - b) };
+}
+
+// Карточка видна только у опубликованного отчёта (не у поста ленты).
+function updateEditTgCard() {
+  const card = document.getElementById('edit-tg-card');
+  if (card) card.style.display = (state.id && state.status === 'published' && state.destination === 'report') ? '' : 'none';
+}
+
+const EDIT_TG_OK = new Set(['ok', 'stale', 'unchanged']);
+
+function summarizeEditTg(editStatus) {
+  const lines = [];
+  const retry = new Set();
+  for (const [lang, st] of Object.entries(editStatus || {})) {
+    const L = lang.toUpperCase();
+    if (!st || st.skipped) { lines.push(L + ': пропущено (' + ((st && st.skipped) || 'нет данных') + ')'); continue; }
+    const problems = [];
+    let ok = 0;
+    if (st.cover && !EDIT_TG_OK.has(st.cover)) problems.push('обложка: ' + st.cover);
+    for (const sec of (st.sections || [])) {
+      const num = (Number(sec.position) || 0) + 1;
+      if (sec.skipped) { if (sec.skipped !== 'linked_section') problems.push('секция ' + num + ': ' + sec.skipped); continue; }
+      const bad = [];
+      if (sec.photo && !EDIT_TG_OK.has(sec.photo)) bad.push('подпись ' + sec.photo);
+      if (sec.charts && sec.charts !== 'ok') bad.push('графики ' + sec.charts);
+      if (sec.note) bad.push(sec.note === 'republish_needed' ? 'текст не помещается в формат, нужна переопубликация' : sec.note);
+      if (bad.length) { problems.push('секция ' + num + ': ' + bad.join(', ')); retry.add(num); }
+      else ok++;
+    }
+    lines.push(L + ': секций без ошибок ' + ok + (problems.length ? '; проблемы: ' + problems.join('; ') : ''));
+  }
+  return { text: lines.join('\n'), retry: Array.from(retry).sort((a, b) => a - b) };
+}
+
+async function onEditTg() {
+  if (!state.id || state.status !== 'published') { showTopMsg('Правка доступна только для опубликованного отчёта.', 'err'); return; }
+  if (state.destination === 'timeline') { showTopMsg('Для постов ленты правка в Telegram не поддерживается.', 'err'); return; }
+  const langs = selectedLangs();
+  if (langs.length === 0) { showTopMsg('Выберите RU и/или EN для правки.', 'err'); return; }
+  const replaceCharts = !!document.getElementById('cb-edit-replace-charts')?.checked;
+  const parsed = parseEditChartSections(document.getElementById('f-edit-chart-sections')?.value);
+  if (parsed.error) { showTopMsg(parsed.error, 'err'); return; }
+  const chartsPart = replaceCharts
+    ? 'Графики заменить: ' + (parsed.positions ? 'секции ' + parsed.positions.map(n => n + 1).join(', ') : 'все секции с графиками')
+    : 'Графики не трогать';
+  if (!confirm('Править опубликованное в Telegram (' + langs.map(l => l.toUpperCase()).join('+') + ')?\n• Сначала сохранится текущий черновик\n• Обложка, подписи и текст секций обновятся на месте, без уведомлений\n• ' + chartsPart + '\n• Секции с привязанным постом не меняются, письма не меняются')) return;
+
+  const btn = document.getElementById('btn-edit-tg');
+  const out = document.getElementById('edit-tg-result');
+  btn.disabled = true;
+  out.textContent = '';
+  showTopMsg('Сохранение…', 'info');
+  const saveR = await adminAction(buildPayload('published'));
+  if (!saveR.ok || !saveR.data?.report_id) {
+    btn.disabled = false;
+    showTopMsg('Сохранение не удалось: ' + (saveR.data?.error || saveR.status) + '. Правка не запускалась.', 'err');
+    return;
+  }
+  await syncFromBackend(saveR.data.report_id);
+  // syncFromBackend снимает чекбоксы языков у published — возвращаем выбор пользователя.
+  document.getElementById('cb-lang-ru').checked = langs.includes('ru');
+  document.getElementById('cb-lang-en').checked = langs.includes('en');
+  if (typeof updatePublishHint === 'function') updatePublishHint();
+
+  showTopMsg('Правка в Telegram…' + (replaceCharts ? ' Замена графиков может занять до минуты.' : ''), 'info');
+  const payload = { action: 'edit_tg', report_id: state.id, langs };
+  if (replaceCharts) {
+    payload.replace_charts = true;
+    if (parsed.positions) payload.chart_positions = parsed.positions;
+  }
+  const r = await adminAction(payload);
+  btn.disabled = false;
+  if (!r.ok || !r.data?.ok) {
+    showTopMsg('Правка не удалась: ' + (r.data?.error || r.data?.hint || r.status), 'err');
+    return;
+  }
+  const sum = summarizeEditTg(r.data.edit_status);
+  out.textContent = sum.text + (sum.retry.length ? '\nПовторить только эти секции: ' + sum.retry.join(', ') : '');
+  if (sum.retry.length && replaceCharts) document.getElementById('f-edit-chart-sections').value = sum.retry.join(', ');
+  showTopMsg(sum.retry.length ? 'Правка прошла частично, см. блок «Правка в Telegram».' : 'Правка в Telegram ✓ Проверьте пару сообщений в группе.', sum.retry.length ? 'err' : 'ok');
 }
 
 // v19: собирает выбранные языки из чекбоксов (без выбора — пустой массив).
