@@ -51,7 +51,11 @@
   <!-- research:start (managed by scripts/prerender-research.mjs) -->
   <url>
     <loc>https://belfed.com/research/</loc>
-    <lastmod>2026-11-29</lastmod>
+    <lastmod>2026-12-08</lastmod>
+  </url>
+  <url>
+    <loc>https://belfed.com/research/2026-12-08-earnings/</loc>
+    <lastmod>2026-12-08</lastmod>
   </url>
   <url>
     <loc>https://belfed.com/research/2026-11-29-crypto/</loc>
