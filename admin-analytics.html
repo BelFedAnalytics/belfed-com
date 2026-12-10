@@ -252,6 +252,7 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
   <button class="btn" onclick="signOut()">[ ВЫЙТИ ]</button>
   <span id="status-indicator"></span>
   <button class="btn" id="btn-save"     onclick="onSaveDraft()">[ СОХРАНИТЬ ]</button>
+  <button class="btn" id="btn-test-send" onclick="onTestSend()" title="Сохранить и прислать серию себе в личку от бота. Отчёт не публикуется, письма не уходят.">[ ТЕСТ СЕБЕ ]</button>
   <button class="btn primary" id="btn-publish" onclick="onPublish()">[ ОПУБЛИКОВАТЬ ]</button>
 </div>
 
@@ -517,7 +518,7 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
     <h3>// ПУБЛИКАЦИЯ</h3>
     <div class="row"><span>RU канал</span><span>📊 Аналитика</span></div>
     <div class="row"><span>EN канал</span><span>📊 Analytics</span></div>
-    <div class="help">При нажатии «Опубликовать» статус сменится на published. Серия уйдёт в каждый выбранный язык. Тестовый режим = только в личку Артёма.</div>
+    <div class="help">«Опубликовать» меняет статус на published и отправляет серию подписчикам в каждый выбранный язык. «Тест себе» сохраняет отчёт и присылает серию только в личку Артёма: статус, сайт и письма не меняются.</div>
     <div style="margin-top:12px;display:flex;gap:14px">
       <label style="font-size:11px;display:flex;gap:6px;align-items:center;cursor:pointer">
         <input type="checkbox" id="cb-lang-ru" checked onchange="updatePublishHint()">
@@ -526,12 +527,6 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
       <label style="font-size:11px;display:flex;gap:6px;align-items:center;cursor:pointer">
         <input type="checkbox" id="cb-lang-en" checked onchange="updatePublishHint()">
         <span>EN</span>
-      </label>
-    </div>
-    <div style="margin-top:10px">
-      <label style="font-size:11px;display:flex;gap:6px;align-items:center;cursor:pointer">
-        <input type="checkbox" id="cb-test-mode" checked onchange="updatePublishHint()">
-        <span>TEST MODE (в личку Артёма)</span>
       </label>
     </div>
     <div style="margin-top:8px">
@@ -2677,7 +2672,7 @@ async function saveTimelinePost(returnId) {
 async function publishTimelinePost() {
   const err = validateTimeline(true);
   if (err) { showTopMsg('Нельзя опубликовать: ' + err, 'err'); return; }
-  const test = document.getElementById('cb-test-mode').checked;
+  const test = false; // v47: тест отправляется отдельной кнопкой «Тест себе»
   const skipTg = document.getElementById('cb-skip-tg').checked;
   const chans = [
     document.getElementById('cb-lang-ru').checked ? 'RU' : '',
@@ -2853,7 +2848,7 @@ function updatePublishHint() {
   const host = document.getElementById('publish-hint');
   if (!host) return;
   const skipTg = document.getElementById('cb-skip-tg').checked;
-  const test = document.getElementById('cb-test-mode').checked;
+  const test = false; // v47: тест отправляется отдельной кнопкой «Тест себе»
   if (skipTg) {
     host.textContent = '→ Только сайт (TG пропущен)';
     host.style.color = '#666';
@@ -2868,6 +2863,48 @@ function updatePublishHint() {
   const labels = langs.map(l => l.toUpperCase()).join('+');
   host.textContent = `→ В TG уйдёт: ${labels} ${test ? '(test → личка)' : '(PROD → каналы)'}`;
   host.style.color = test ? '#a47800' : '#1a7a1a';
+}
+
+// v47: «Тест себе». Сохраняет отчёт, не меняя статус, и присылает серию в личку Артёма
+// (тема analytics_test). analytics-publish v48 в test_mode ничего не пишет в базу:
+// ни статуса, ни номеров сообщений, ни флагов письма.
+let testSendInFlight = false;
+async function onTestSend() {
+  if (testSendInFlight) return;
+  if (state.destination === 'timeline') { showTopMsg('Тест себе доступен для отчётов, не для постов ленты.', 'err'); return; }
+  const langs = selectedLangs();
+  if (langs.length === 0) { showTopMsg('Выберите RU и/или EN для теста.', 'err'); return; }
+  const overflows = findBodyOverflows(langs);
+  if (overflows.length) {
+    alert('Текст не помещается даже в статью Telegram (' + TG_FMT_RICH_LIMIT + ' символов) в:\n\n' + overflows.join('\n'));
+    return;
+  }
+  testSendInFlight = true;
+  const btn = document.getElementById('btn-test-send');
+  btn.disabled = true;
+  try {
+    showTopMsg('Сохранение…', 'info');
+    const saveR = await adminAction(buildPayload(state.status === 'published' ? 'published' : 'draft'));
+    if (!saveR.ok || !saveR.data?.report_id) {
+      showTopMsg('Сохранение не удалось: ' + (saveR.data?.error || saveR.status), 'err');
+      return;
+    }
+    await syncFromBackend(saveR.data.report_id);
+    showTopMsg('Отправка теста в личку…', 'info');
+    const r = await adminAction({ action: 'publish', report_id: state.id, langs, test_mode: true });
+    if (!r.ok) {
+      showTopMsg('Тест не отправлен: ' + (r.data?.error || r.status), 'err');
+      return;
+    }
+    const failed = Object.entries(r.data?.results || {})
+      .filter(([, v]) => v && v.error)
+      .map(([l, v]) => l.toUpperCase() + ': ' + v.error);
+    if (failed.length) { showTopMsg('Тест отправлен с ошибками: ' + failed.join('; '), 'err'); return; }
+    showTopMsg('Тест отправлен в личку ✓ ' + langs.map(l => l.toUpperCase()).join('+') + '. Отчёт не опубликован, письма не ушли.', 'ok');
+  } finally {
+    btn.disabled = false;
+    testSendInFlight = false;
+  }
 }
 
 // v37: одна публикация за раз. Повторный вызов (двойной клик, ретрай браузера)
@@ -2903,7 +2940,7 @@ async function onPublishRun() {
     }
   }
 
-  const test = document.getElementById('cb-test-mode').checked;
+  const test = false; // v47: тест отправляется отдельной кнопкой «Тест себе»
   const tgPart = skipTg
     ? 'TG отправка пропущена'
     : 'Серия ' + langs.map(l => l.toUpperCase()).join('+') + ' уйдёт в TG' + (test ? ' (test)' : ' (PROD)');
@@ -2960,7 +2997,7 @@ async function onDryRun() {
     return;
   }
   showTopMsg('Dry-run превью…', 'info');
-  const r = await adminAction({ action:'publish', report_id:state.id, dry_run:true, langs, test_mode:document.getElementById('cb-test-mode').checked });
+  const r = await adminAction({ action:'publish', report_id:state.id, dry_run:true, langs, test_mode:false });
   if (!r.ok) {
     const msg = (r.data && (r.data.error || r.data.message)) || ('HTTP '+r.status);
     showTopMsg('Dry-run не удался: '+msg, 'err');
