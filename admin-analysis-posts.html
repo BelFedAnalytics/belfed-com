@@ -1460,7 +1460,23 @@ async function publish(){
       headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${session.access_token}` },
       body: JSON.stringify({ action, post_id: editingId, tg_text_only: tgMode.need })
     });
-    const j = await res.json().catch(()=>({}));
+    let j = await res.json().catch(()=>({}));
+    // Пост уже опубликован в один язык, а второй выбран при правке: edit меняет только готовые сообщения, поэтому досылаем недостающий язык.
+    if (action === 'edit' && res.ok && !j.error){
+      const { data: row } = await sb.from('analysis_posts').select('message_id_ru,message_id_en').eq('id', editingId).maybeSingle();
+      const missing = row && ((data.publish_to_ru && !row.message_id_ru) || (data.publish_to_en && !row.message_id_en));
+      if (missing){
+        flash('info','досылаю недостающий язык в telegram...');
+        const r2 = await fetch(`${SUPABASE_URL}/functions/v1/analysis-publish`, {
+          method:'POST',
+          headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${session.access_token}` },
+          body: JSON.stringify({ action:'republish_missing', post_id: editingId, tg_text_only: tgMode.need })
+        });
+        j = await r2.json().catch(()=>({}));
+        if (!r2.ok && !j.error) j = { error: r2.status };
+        pdfDelivery.show(editingId, pdfDelivery.failed(j));
+      }
+    }
     if (action === 'publish') pdfDelivery.show(editingId, pdfDelivery.failed(j));
     if (!res.ok || j.error){
       // v6: show caption-length details per language

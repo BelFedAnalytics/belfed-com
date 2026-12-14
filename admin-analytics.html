@@ -2831,12 +2831,23 @@ async function publishTimelinePost() {
   showTopMsg('Публикация в Telegram…', 'info');
   try {
     const { data: { session } } = await sb.auth.getSession();
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/analysis-publish`, {
+    let res = await fetch(`${SUPABASE_URL}/functions/v1/analysis-publish`, {
       method: 'POST',
       headers: { 'Content-Type':'application/json', 'Authorization':`Bearer ${session.access_token}`, 'apikey': SUPABASE_ANON },
       body: JSON.stringify({ action: 'publish', post_id: id }),
     });
-    const data = await res.json().catch(() => ({}));
+    let data = await res.json().catch(() => ({}));
+    // Пост уже ушёл в один язык (например, только EN): досылаем недостающий язык вместо ошибки.
+    if (data.error === 'already_published' && data.hint === 'republish_missing') {
+      showTopMsg('Пост уже опубликован в другом языке, досылаю недостающий…', 'info');
+      const res2 = await fetch(`${SUPABASE_URL}/functions/v1/analysis-publish`, {
+        method: 'POST',
+        headers: { 'Content-Type':'application/json', 'Authorization':`Bearer ${session.access_token}`, 'apikey': SUPABASE_ANON },
+        body: JSON.stringify({ action: 'republish_missing', post_id: id }),
+      });
+      res = res2;
+      data = await res2.json().catch(() => ({}));
+    }
     document.getElementById('btn-publish').disabled = false;
     const missingPdf = pdfDelivery.failed(data);
     pdfDelivery.show(id, missingPdf);

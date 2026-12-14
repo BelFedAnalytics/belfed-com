@@ -23,6 +23,10 @@ const root = process.argv[2] || process.cwd();
             from: () => chain(), storage: { from: () => ({ upload: async () => ({}) }) } }) };` });
         if (url.includes('/functions/v1/analysis-publish')) {
           calls.push(req.postDataJSON());
+          if (!previewReply) {
+            const a = req.postDataJSON().action;
+            return route.fulfill(a === 'publish' ? { status: 400, json: { error: 'already_published', hint: 'republish_missing' } } : { json: { ok: true, slug: 'x', sent: ['ru'] } });
+          }
           return route.fulfill({ status: previewReply.status, json: previewReply.json });
         }
         if (url.includes('/functions/v1/')) return route.fulfill({ json: {} });
@@ -56,6 +60,15 @@ const root = process.argv[2] || process.cwd();
       await page.waitForFunction(() => /EN: caption_too_long/.test(document.getElementById('top-msg').textContent));
       assert.equal(calls.length, 2);
       assert.ok(calls.every(c => c.action === 'preview'), 'a test never publishes');
+
+      // Post already sent to EN only: publish falls back to republish_missing instead of failing.
+      calls.length = 0;
+      previewReply = null;
+      page.once('dialog', d => d.accept());
+      await page.evaluate(() => publishTimelinePost());
+      await page.waitForFunction(() => /Опубликовано ✓|TG публикация не удалась/.test(document.getElementById('top-msg').textContent));
+      assert.deepEqual(calls.map(c => c.action), ['publish', 'republish_missing']);
+      assert.match(await page.locator('#top-msg').textContent(), /Опубликовано ✓/);
 
       await page.locator('#top-msg').scrollIntoViewIfNeeded();
       const overflow = await page.evaluate(() => [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length);
