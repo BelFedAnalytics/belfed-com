@@ -224,6 +224,8 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
 </div>
 
 <div id="top-msg"></div>
+<div id="pdf-delivery" role="status"></div>
+<script src="/admin-pdf-delivery.js"></script>
 
 <div id="parent-banner" class="parent-banner" style="display:none">
   <div><span class="lbl">↪ REPLY TO POST:</span><span id="parent-banner-text">…</span></div>
@@ -1358,6 +1360,10 @@ async function previewTelegram(){
       body: JSON.stringify({ action:'preview', post_id: editingId })
     });
     const j = await res.json().catch(()=>({}));
+    if (pdfDelivery.failed(j).length) {
+      pdfDelivery.show(null, pdfDelivery.failed(j), false, true);
+      if (!j.error && res.ok) return;
+    } else if (res.ok && !j.error) pdfDelivery.show(null, []);
     if (!res.ok || j.error){
       const det = Array.isArray(j.results) ? j.results.map(r => `${String(r.lang).toUpperCase()}: ${r.error||'ok'}`).join('; ') : (j.error||res.status);
       flash('err', `preview failed: ${det}`);
@@ -1455,6 +1461,7 @@ async function publish(){
       body: JSON.stringify({ action, post_id: editingId, tg_text_only: tgMode.need })
     });
     const j = await res.json().catch(()=>({}));
+    if (action === 'publish') pdfDelivery.show(editingId, pdfDelivery.failed(j));
     if (!res.ok || j.error){
       // v6: show caption-length details per language
       if (j.error === 'article_too_long' && Array.isArray(j.failures)){
@@ -1584,7 +1591,7 @@ async function loadHistory(query){
   }
 
   let req = sb.from('analysis_posts')
-    .select('id,ticker,slug,company_name,post_type,reply_name,status,published_at,created_at,publish_to_ru,publish_to_en,message_id_ru,message_id_en')
+    .select('id,ticker,slug,company_name,post_type,reply_name,status,published_at,created_at,publish_to_ru,publish_to_en,message_id_ru,message_id_en,pdf_url_ru,pdf_url_en,pdf_message_id_ru,pdf_message_id_en')
     .neq('status','deleted')
     .order('created_at',{ascending:false});
 
@@ -1645,6 +1652,8 @@ async function loadHistory(query){
         <div class="ax">
           ${openBtn}
           ${resendBtn}
+          ${p.status !== 'deleted' && pdfDelivery.missing(p).length
+            ? `<button type="button" class="icon-btn warn" data-act="pdf" data-id="${p.id}" title="Retry PDF only">PDF ${pdfDelivery.missing(p).join('+').toUpperCase()}</button>` : ''}
           <button class="icon-btn" data-act="reply" data-id="${p.id}" title="Publish update (reply)">↩</button>
           <button class="icon-btn" data-act="edit" data-id="${p.id}" title="Edit">✎</button>
           <button class="icon-btn danger" data-act="del" data-id="${p.id}" title="Delete">×</button>
@@ -1658,6 +1667,13 @@ async function loadHistory(query){
     else if (b.dataset.act==='del') deletePost(id);
     else if (b.dataset.act==='reply') startReplyTo(id);
     else if (b.dataset.act==='resend') resendMissing(id);
+    else if (b.dataset.act==='pdf') {
+      const post = data.find(p => String(p.id) === id);
+      if (post) {
+        pdfDelivery.show(id, pdfDelivery.missing(post));
+        document.getElementById('pdf-delivery').scrollIntoView({block:'center'});
+      }
+    }
   }));
 }
 
@@ -1698,6 +1714,7 @@ async function loadIntoEditor(id){
     ru: data.pdf_url_ru ? { url: data.pdf_url_ru, name: null } : null,
     en: data.pdf_url_en ? { url: data.pdf_url_en, name: null } : null
   };
+  pdfDelivery.show(data.id, pdfDelivery.missing(data));
   renderPdf('ru'); renderPdf('en');
   setRelated(data.related_links);
   // Handle parent if present
@@ -1750,6 +1767,7 @@ async function resendMissing(id){
       body: JSON.stringify({ action:'republish_missing', post_id:id })
     });
     const j = await res.json().catch(()=>({}));
+    pdfDelivery.show(id, pdfDelivery.failed(j));
     if (!res.ok || j.error){
       if (j.error === 'caption_too_long' && Array.isArray(j.failures)){
         const lines = j.failures.map(f => `${f.lang.toUpperCase()}: ${f.length} / ${f.limit} — exceeded by ${f.excess}`);
@@ -1765,7 +1783,7 @@ async function resendMissing(id){
         flash('err', `resend failed: ${j.error||res.status}`);
       }
     } else {
-      const sent = (j.results||[]).filter(r=>r.ok).map(r=>r.lang.toUpperCase()).join('+') || '—';
+      const sent = (j.sent || (j.results||[]).filter(r=>r.ok).map(r=>r.lang)).join('+').toUpperCase() || '—';
       flash('ok', `Resent to TG: ${sent}`);
     }
     loadHistory();

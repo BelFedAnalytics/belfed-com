@@ -260,6 +260,8 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
 </div>
 
 <div id="top-msg"></div>
+<div id="pdf-delivery" role="status"></div>
+<script src="/admin-pdf-delivery.js"></script>
 
 <div class="layout">
 
@@ -1134,6 +1136,7 @@ function todayISO() {
 }
 
 function initBlank() {
+  pdfDelivery.show(null, []);
   state.id = null;
   state.slug = null;
   state.status = 'draft';
@@ -1208,6 +1211,7 @@ async function loadReport(id) {
   const rep = r.data.report;
   const secs = (r.data.sections || []).slice().sort((a,b)=>a.position-b.position);
   state.id = rep.id;
+  pdfDelivery.show(rep.id, pdfDelivery.missing(rep, true), true);
   state.slug = rep.slug;
   state.status = rep.status;
   state.cover_image_url_ru = rep.cover_image_url_ru || rep.cover_image_url || null;
@@ -1323,6 +1327,7 @@ async function loadTimelinePost(id) {
   // core state
   state.destination = 'timeline';
   state.id      = post.id;
+  pdfDelivery.show(post.id, pdfDelivery.missing(post));
   state.slug    = post.slug || null;
   state.status  = post.status || 'draft';
   state.created_at = post.created_at || null;
@@ -2825,11 +2830,19 @@ async function publishTimelinePost() {
     });
     const data = await res.json().catch(() => ({}));
     document.getElementById('btn-publish').disabled = false;
+    const missingPdf = pdfDelivery.failed(data);
+    pdfDelivery.show(id, missingPdf);
     if (!res.ok || data.ok === false || data.error) {
       showTopMsg('TG публикация не удалась: ' + (data.error || res.status) + ' (но пост уже на сайте)', 'err');
       return;
     }
     if (data.slug) state.slug = data.slug;
+    state.status = 'published';
+    if (missingPdf.length) {
+      renderStatus();
+      showTopMsg('Пост опубликован. Проверьте вложения ниже.', 'info');
+      return;
+    }
     showTopMsg('Опубликовано ✓ ' + chans + (data.format === 'article' ? ' статьёй' : '') + ' (сайт + Telegram)', 'ok');
     renderStatus();
   } catch (e) {
@@ -2922,7 +2935,13 @@ async function onEditTg() {
   btn.disabled = true;
   out.textContent = '';
   showTopMsg('Сохранение…', 'info');
-  await uploadPendingPdfAttachments();
+  try {
+    await uploadPendingPdfAttachments();
+  } catch {
+    btn.disabled = false;
+    showTopMsg('Новый PDF не загружен. Прежняя ссылка сохранена, правка не запускалась.', 'err');
+    return;
+  }
   const saveR = await adminAction(buildPayload('published'));
   if (!saveR.ok || !saveR.data?.report_id) {
     btn.disabled = false;
@@ -3016,8 +3035,8 @@ async function onTestSend() {
       return;
     }
     const failed = Object.entries(r.data?.results || {})
-      .filter(([, v]) => v && v.error)
-      .map(([l, v]) => l.toUpperCase() + ': ' + v.error);
+      .filter(([, v]) => v && (v.error || v.pdf_error))
+      .map(([l, v]) => l.toUpperCase() + ': ' + (v.error || 'PDF не доставлен'));
     if (failed.length) { showTopMsg('Тест отправлен с ошибками: ' + failed.join('; '), 'err'); return; }
     showTopMsg('Тест отправлен в личку ✓ ' + langs.map(l => l.toUpperCase()).join('+') + '. Отчёт не опубликован, письма не ушли.', 'ok');
   } finally {
@@ -3100,6 +3119,12 @@ async function onPublishRun() {
   document.getElementById('btn-publish').disabled = false;
   if (!pubR.ok) {
     showTopMsg('Публикация в TG не удалась: ' + (pubR.data?.error || pubR.status) + ' (но сохранение прошло)', 'err');
+    return;
+  }
+  const missingPdf = pdfDelivery.failed(pubR.data);
+  if (missingPdf.length) {
+    pdfDelivery.show(state.id, missingPdf, true, test);
+    showTopMsg('Проверьте доставку вложений. Не повторяйте публикацию целиком.', 'info');
     return;
   }
   const skipped = Object.entries(pubR.data?.results || {})

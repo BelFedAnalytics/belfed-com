@@ -15,11 +15,14 @@ const shots = process.argv[3] || null;
       page.on('pageerror', e => errors.push(e.message));
       page.on('dialog', d => d.accept());
       const report = { id: 'qa-report', slug: 'qa', status: 'published', report_date: '2026-11-29',
-        report_type: 'weekly', title_ru: 'Тест', title_en: 'Test' };
+        report_type: 'weekly', title_ru: 'Тест', title_en: 'Test',
+        pdf_url_ru:'https://qa.test/old.pdf', tg_message_ids_ru:{cover:12, pdf_error:'upload failed'} };
       const sections = [0, 1, 2, 3].map(p => ({ id: 's' + p, report_id: 'qa-report', position: p, is_conclusion: false,
         headline_ru: 'З' + p, headline_en: 'H' + p, body_ru: 'текст', body_en: 'text', chart_images: [] }));
       const calls = [];
       await page.route('**/*', async route => {
+        if (route.request().url() === 'https://qa.test/admin-pdf-delivery.js')
+          return route.fulfill({ path: root + '/admin-pdf-delivery.js', contentType: 'text/javascript' });
         const req = route.request(), url = req.url();
         if (url.includes('supabase-js')) return route.fulfill({ contentType: 'text/javascript',
           body: `window.supabase={createClient:()=>({
@@ -30,6 +33,7 @@ const shots = process.argv[3] || null;
           const b = req.postDataJSON(); calls.push(b);
           let data = {};
           if (b.action === 'get') data = { report, sections };
+          if (b.action === 'retry_pdf') data = {ok:true, pdf_only:true, results:{ru:{pdf_msg_id:123}}};
           if (b.action === 'save') data = { ok: true, report_id: 'qa-report' };
           if (b.action === 'edit_tg') data = { ok: true, edit_status: {
             ru: { cover: 'ok', sections: [ { position: 0, photo: 'ok', charts: 'ok' }, { position: 1, photo: 'stale' },
@@ -46,6 +50,24 @@ const shots = process.argv[3] || null;
       await page.waitForFunction(() => state.destination === 'report' && document.body.classList.contains('ready'), null, { timeout: 8000 })
         .catch(e => { throw new Error('page not ready: ' + errors.join(' | ') + ' ' + e.message.slice(0, 200)); });
       await page.locator('#edit-tg-card').waitFor({ state: 'visible' });
+      const panel = page.locator('#pdf-delivery');
+      assert.match(await panel.textContent(), /RU/);
+      if (shots) await page.screenshot({path:shots + '/pdf-' + width + '.png'});
+      await panel.locator('button').click();
+      await page.waitForFunction(() => document.querySelector('#pdf-delivery .ok'));
+      assert.deepEqual(calls.filter(c=>!['get','email_stats'].includes(c.action)), [{action:'retry_pdf',report_id:report.id,langs:['ru']}]);
+      await page.evaluate(() => {
+        document.getElementById('cb-lang-ru').checked = true;
+        state.pdf.ru = {file:new File(['%PDF'], 'new.pdf'), url:null};
+        sb.storage = {from:()=>({upload:async()=>({error:{message:'offline'}})})};
+        return onEditTg();
+      });
+      assert.match(await page.locator('#top-msg').textContent(),/Прежняя ссылка сохранена/);
+      assert.equal(await page.isEnabled('#btn-edit-tg'),true);
+      assert.equal(calls.some(c=>c.action === 'save' || c.action === 'edit_tg'),false);
+      await page.evaluate(() => {
+        sb.storage = {from:()=>({upload:async()=>({error:null})})};
+      });
 
       // no language selected -> nothing is sent
       await page.evaluate(() => { document.getElementById('cb-lang-ru').checked = false; document.getElementById('cb-lang-en').checked = false; });
@@ -82,6 +104,7 @@ const shots = process.argv[3] || null;
       await page.click('#btn-edit-tg');
       await page.waitForTimeout(300);
       const last = calls.filter(c => c.action === 'edit_tg').pop();
+      assert.match(calls.find(c=>c.action === 'save').pdf_url_ru, /\/pdf\/\d+_ru\.pdf$/);
       assert.equal(last.replace_charts, undefined);
       assert.equal(last.chart_positions, undefined);
 
