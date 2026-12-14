@@ -528,6 +528,9 @@ function renderCard(p) {
   if (p.tradingview_url) {
     actions += '<a class="action-btn" href="' + escapeHtml(p.tradingview_url) + '" target="_blank" rel="noopener">[ TV CHART ]</a>';
   }
+  if (p.pdf_url_en) {
+    actions += '<a class="action-btn" href="' + escapeHtml(p.pdf_url_en) + '" target="_blank" rel="noopener">[ PDF ]</a>';
+  }
   var tg = tgLink(p);
   if (tg) {
     actions += '<a class="action-btn primary" href="' + escapeHtml(tg) + '" target="_blank" rel="noopener">[ OPEN IN TG ]</a>';
@@ -761,7 +764,7 @@ async function loadPosts() {
     var all = [], seen = {}, total = null, partial = false, offset = 0;
     for (var pg = 0; pg < MAX_PAGES; pg++) {
       var res = await supaClient.from('analysis_posts')
-        .select('id,ticker,company_name,asset_class,post_type,reply_name,reply_text,greeting_ru,greeting_en,body_ru,body_en,tradingview_url,hashtags,image_paths,related_links,published_at,created_at,message_id_ru,message_id_en,parent_post_id,slug', { count: 'exact' })
+        .select('id,ticker,company_name,asset_class,post_type,reply_name,reply_text,greeting_ru,greeting_en,body_ru,body_en,tradingview_url,hashtags,image_paths,related_links,pdf_url_en,published_at,created_at,message_id_ru,message_id_en,parent_post_id,slug', { count: 'exact' })
         .eq('status', 'published')
         .eq('destination', 'asset')
         .order('published_at', { ascending: false, nullsLast: true })

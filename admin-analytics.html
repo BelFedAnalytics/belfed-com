@@ -196,6 +196,9 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
 .status-pill.published{background:#1a7a1a;color:#fff;border-color:#1a7a1a}
 
 .help{font-size:10px;line-height:1.5;opacity:0.6;margin-top:6px;font-style:italic}
+.pdf-attach{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:34px;padding:8px;border:1px dashed #000;background:#fff}
+.pdf-attach .pdf-name{font-family:'Courier New',monospace;font-size:11px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#2b6cb0;text-decoration:underline}
+.pdf-attach .pdf-hint{font-size:9px;opacity:0.5;width:100%}
 .char-counter{font-size:10px;letter-spacing:1px;opacity:0.6;text-align:right;margin-top:2px}
 .char-counter.warn{color:#e6a800}
 .char-counter.over{color:#c50000;font-weight:bold}
@@ -257,6 +260,8 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
 </div>
 
 <div id="top-msg"></div>
+<div id="pdf-delivery" role="status"></div>
+<script src="/admin-pdf-delivery.js"></script>
 
 <div class="layout">
 
@@ -331,6 +336,13 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
       <label class="toggle-block charts-split-toggle"><input type="checkbox" id="tl-charts-split"> РАЗНЫЕ ГРАФИКИ ДЛЯ RU И EN</label>
       <div class="charts-split-hint" id="tl-charts-split-hint" hidden>RU-график идёт в belfed.ru и RU-канал, EN-график в belfed.com и EN-канал. Если EN не загружен, используется RU.</div>
       <div class="thumbs" id="tl-thumbs"></div>
+    </div>
+
+    <div class="field">
+      <label>// PDF-ВЛОЖЕНИЕ (необязательно; отдельный файл RU и EN, до 20 МБ)</label>
+      <div class="pdf-attach" data-pdf-lang="ru"></div>
+      <div class="pdf-attach" data-pdf-lang="en" style="margin-top:8px"></div>
+      <div class="help">Уйдёт в Telegram документом рядом с постом и появится кнопкой в ленте аналитики.</div>
     </div>
 
     <!-- ── Auto-publisher: weekend override (default: weekdays only, 09:30–21:00 MSK) ── -->
@@ -417,6 +429,18 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
       </div>
     </div>
     <div class="help">Обложки независимы: RU для русской версии, EN для английской (сайт, Telegram и email). PNG, JPG, WEBP · до 5 MB. Без обложки на сайте показывается заголовок. В старых отчётах прежняя общая обложка подставляется в оба поля.</div>
+
+    <div class="row-2">
+      <div class="field">
+        <label>// PDF RU</label>
+        <div class="pdf-attach" data-pdf-lang="ru"></div>
+      </div>
+      <div class="field">
+        <label>// PDF EN</label>
+        <div class="pdf-attach" data-pdf-lang="en"></div>
+      </div>
+    </div>
+    <div class="help">PDF-версия отчёта — отдельно для RU и EN. После публикации серии уходит в Telegram документом, появляется кнопкой на странице отчёта и ссылкой в письме. До 20 МБ. Можно добавить и к уже опубликованному отчёту — на сайте появится сразу.</div>
 
     <div id="sections-host"></div>
 
@@ -673,6 +697,7 @@ const state = {
   status: 'draft',
   cover_image_url_ru: null,
   cover_image_url_en: null,
+  pdf: { ru: null, en: null },   // PDF attachments: {file?, url?, name?} per language
   asset_classes: [],
   sectors: [],
   tags: [],
@@ -1111,6 +1136,7 @@ function todayISO() {
 }
 
 function initBlank() {
+  pdfDelivery.show(null, []);
   state.id = null;
   state.slug = null;
   state.status = 'draft';
@@ -1136,6 +1162,7 @@ function initBlank() {
   state.published_public_at = null;
   state.cta = { headline_ru:'', headline_en:'', body_ru:'', body_en:'', teaser_ru:'', teaser_en:'' };
   state.conclusion.is_public = true;
+  state.pdf = { ru: null, en: null };
   applyPublicToUI();
 
   document.getElementById('f-date').value = todayISO();
@@ -1184,10 +1211,15 @@ async function loadReport(id) {
   const rep = r.data.report;
   const secs = (r.data.sections || []).slice().sort((a,b)=>a.position-b.position);
   state.id = rep.id;
+  pdfDelivery.show(rep.id, pdfDelivery.missing(rep, true), true);
   state.slug = rep.slug;
   state.status = rep.status;
   state.cover_image_url_ru = rep.cover_image_url_ru || rep.cover_image_url || null;
   state.cover_image_url_en = rep.cover_image_url_en || rep.cover_image_url || null;
+  state.pdf = {
+    ru: rep.pdf_url_ru ? { url: rep.pdf_url_ru, name: null } : null,
+    en: rep.pdf_url_en ? { url: rep.pdf_url_en, name: null } : null,
+  };
   state.asset_classes = rep.asset_classes || [];
   state.sectors = rep.sectors || [];
   state.tags = rep.tags || [];
@@ -1295,10 +1327,16 @@ async function loadTimelinePost(id) {
   // core state
   state.destination = 'timeline';
   state.id      = post.id;
+  pdfDelivery.show(post.id, pdfDelivery.missing(post));
   state.slug    = post.slug || null;
   state.status  = post.status || 'draft';
   state.created_at = post.created_at || null;
   state.updated_at = post.updated_at || null;
+
+  state.pdf = {
+    ru: post.pdf_url_ru ? { url: post.pdf_url_ru, name: null } : null,
+    en: post.pdf_url_en ? { url: post.pdf_url_en, name: null } : null,
+  };
 
   // text fields
   document.getElementById('tl-headline-ru').value = post.headline_ru || '';
@@ -1342,12 +1380,86 @@ async function loadTimelinePost(id) {
     `— ПОСТ ЛЕНТЫ: ${post.headline_ru || post.headline_en || '(без заголовка)'} —`;
 }
 
+// ============== PDF attachments (RU / EN) ==============
+const MAX_PDF_MB = 20;
+function pdfContainers(lang){ return [...document.querySelectorAll('.pdf-attach[data-pdf-lang="' + lang + '"]')]; }
+function pdfAttachName(item){
+  if (!item) return '';
+  if (item.name) return item.name;
+  try { return decodeURIComponent(String(item.url || '').split('/').pop() || ''); } catch (e) { return item.url || ''; }
+}
+function renderPdfAttachments(){
+  for (const lang of ['ru', 'en']){
+    const item = state.pdf[lang];
+    for (const box of pdfContainers(lang)){
+      box.innerHTML = '';
+      if (!item){
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'btn'; btn.textContent = '[ ПРИКРЕПИТЬ PDF ]';
+        btn.addEventListener('click', () => pdfPick(lang));
+        box.appendChild(btn);
+        const hint = document.createElement('div');
+        hint.className = 'pdf-hint'; hint.textContent = 'PDF · до ' + MAX_PDF_MB + ' МБ';
+        box.appendChild(hint);
+      } else {
+        const a = document.createElement('a');
+        a.className = 'pdf-name'; a.textContent = pdfAttachName(item);
+        a.target = '_blank'; a.rel = 'noopener';
+        if (item.url) a.href = item.url;
+        const rm = document.createElement('button');
+        rm.type = 'button'; rm.className = 'btn'; rm.textContent = '[ × УБРАТЬ ]';
+        rm.addEventListener('click', () => { state.pdf[lang] = null; renderPdfAttachments(); });
+        box.appendChild(a); box.appendChild(rm);
+      }
+    }
+  }
+}
+function pdfPick(lang){
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'application/pdf,.pdf';
+  inp.onchange = () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+    if (!isPdf){ showTopMsg('PDF: выберите файл в формате PDF.', 'err'); return; }
+    if (f.size > MAX_PDF_MB * 1024 * 1024){ showTopMsg('PDF: файл больше ' + MAX_PDF_MB + ' МБ.', 'err'); return; }
+    state.pdf[lang] = { file: f, name: f.name, url: null };
+    renderPdfAttachments();
+  };
+  inp.click();
+}
+// Upload pending PDFs to storage (direct upload, same bucket as analysis charts).
+async function uploadPendingPdfAttachments(){
+  const session = (await sb.auth.getSession()).data.session;
+  if (!session) throw new Error('no_session');
+  const userId = session.user.id;
+  for (const lang of ['ru', 'en']){
+    const item = state.pdf[lang];
+    if (!item || item.url || !item.file) continue;
+    const path = userId + '/pdf/' + Date.now() + '_' + lang + '.pdf';
+    const { error } = await sb.storage.from('analysis-images').upload(path, item.file, {
+      cacheControl: '3600', upsert: false, contentType: 'application/pdf'
+    });
+    if (error) throw new Error('pdf_upload_failed: ' + error.message);
+    item.url = SUPABASE_URL + '/storage/v1/object/public/analysis-images/' + path;
+    item.path = path;
+  }
+  renderPdfAttachments();
+}
+function pdfPayloadFields(){
+  return {
+    pdf_url_ru: (state.pdf?.ru?.url) || null,
+    pdf_url_en: (state.pdf?.en?.url) || null,
+  };
+}
+
 // ============== Render ==============
 function renderAll() {
   renderTags('ti-asset', state.asset_classes);
   renderTags('ti-sector', state.sectors);
   renderTags('ti-tag', state.tags);
   renderCover();
+  renderPdfAttachments();
   renderSections();
   renderStatus();
   document.body.classList.add('ready');
@@ -2184,6 +2296,8 @@ function buildPayload(status) {
     cover_image_url: null,
     cover_image_url_ru: state.cover_image_url_ru || null,
     cover_image_url_en: state.cover_image_url_en || null,
+    pdf_url_ru: (state.pdf?.ru?.url) || null,
+    pdf_url_en: (state.pdf?.en?.url) || null,
     email_send_to_premium: !!document.getElementById('cb-email-premium')?.checked,
     email_send_to_leads:   !!document.getElementById('cb-email-leads')?.checked,
     // v14: public research access + optional CTA overrides
@@ -2648,6 +2762,9 @@ async function saveTimelinePost(returnId) {
     const up = await tlUploadPendingImages();
     payload.image_paths = up.paths;
     payload.image_paths_en = up.pathsEn;
+    await uploadPendingPdfAttachments();
+    payload.pdf_url_ru = (state.pdf?.ru?.url) || null;
+    payload.pdf_url_en = (state.pdf?.en?.url) || null;
     showTopMsg('Сохранение…', 'info');
     let id = state.id;
     if (id) {
@@ -2713,11 +2830,19 @@ async function publishTimelinePost() {
     });
     const data = await res.json().catch(() => ({}));
     document.getElementById('btn-publish').disabled = false;
+    const missingPdf = pdfDelivery.failed(data);
+    pdfDelivery.show(id, missingPdf);
     if (!res.ok || data.ok === false || data.error) {
       showTopMsg('TG публикация не удалась: ' + (data.error || res.status) + ' (но пост уже на сайте)', 'err');
       return;
     }
     if (data.slug) state.slug = data.slug;
+    state.status = 'published';
+    if (missingPdf.length) {
+      renderStatus();
+      showTopMsg('Пост опубликован. Проверьте вложения ниже.', 'info');
+      return;
+    }
     showTopMsg('Опубликовано ✓ ' + chans + (data.format === 'article' ? ' статьёй' : '') + ' (сайт + Telegram)', 'ok');
     renderStatus();
   } catch (e) {
@@ -2730,6 +2855,11 @@ async function onSaveDraft() {
   if (state.destination === 'timeline') return saveTimelinePost(false);
   document.getElementById('btn-save').disabled = true;
   showTopMsg('Сохранение…', 'info');
+  try { await uploadPendingPdfAttachments(); } catch (e) {
+    document.getElementById('btn-save').disabled = false;
+    showTopMsg('PDF не загружен: ' + (e.message || e), 'err');
+    return;
+  }
   const r = await adminAction(buildPayload(state.status === 'published' ? 'published' : 'draft'));
   document.getElementById('btn-save').disabled = false;
   if (!r.ok || !r.data?.report_id) {
@@ -2805,6 +2935,13 @@ async function onEditTg() {
   btn.disabled = true;
   out.textContent = '';
   showTopMsg('Сохранение…', 'info');
+  try {
+    await uploadPendingPdfAttachments();
+  } catch {
+    btn.disabled = false;
+    showTopMsg('Новый PDF не загружен. Прежняя ссылка сохранена, правка не запускалась.', 'err');
+    return;
+  }
   const saveR = await adminAction(buildPayload('published'));
   if (!saveR.ok || !saveR.data?.report_id) {
     btn.disabled = false;
@@ -2884,6 +3021,7 @@ async function onTestSend() {
   btn.disabled = true;
   try {
     showTopMsg('Сохранение…', 'info');
+    await uploadPendingPdfAttachments();
     const saveR = await adminAction(buildPayload(state.status === 'published' ? 'published' : 'draft'));
     if (!saveR.ok || !saveR.data?.report_id) {
       showTopMsg('Сохранение не удалось: ' + (saveR.data?.error || saveR.status), 'err');
@@ -2897,8 +3035,8 @@ async function onTestSend() {
       return;
     }
     const failed = Object.entries(r.data?.results || {})
-      .filter(([, v]) => v && v.error)
-      .map(([l, v]) => l.toUpperCase() + ': ' + v.error);
+      .filter(([, v]) => v && (v.error || v.pdf_error))
+      .map(([l, v]) => l.toUpperCase() + ': ' + (v.error || 'PDF не доставлен'));
     if (failed.length) { showTopMsg('Тест отправлен с ошибками: ' + failed.join('; '), 'err'); return; }
     showTopMsg('Тест отправлен в личку ✓ ' + langs.map(l => l.toUpperCase()).join('+') + '. Отчёт не опубликован, письма не ушли.', 'ok');
   } finally {
@@ -2949,6 +3087,11 @@ async function onPublishRun() {
 
   document.getElementById('btn-publish').disabled = true;
   showTopMsg('Сохранение…', 'info');
+  try { await uploadPendingPdfAttachments(); } catch (e) {
+    document.getElementById('btn-publish').disabled = false;
+    showTopMsg('PDF не загружен: ' + (e.message || e), 'err');
+    return;
+  }
   const saveR = await adminAction(buildPayload('published'));
   if (!saveR.ok || !saveR.data?.report_id) {
     document.getElementById('btn-publish').disabled = false;
@@ -2976,6 +3119,12 @@ async function onPublishRun() {
   document.getElementById('btn-publish').disabled = false;
   if (!pubR.ok) {
     showTopMsg('Публикация в TG не удалась: ' + (pubR.data?.error || pubR.status) + ' (но сохранение прошло)', 'err');
+    return;
+  }
+  const missingPdf = pdfDelivery.failed(pubR.data);
+  if (missingPdf.length) {
+    pdfDelivery.show(state.id, missingPdf, true, test);
+    showTopMsg('Проверьте доставку вложений. Не повторяйте публикацию целиком.', 'info');
     return;
   }
   const skipped = Object.entries(pubR.data?.results || {})

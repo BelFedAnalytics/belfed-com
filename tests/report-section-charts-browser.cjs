@@ -21,6 +21,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       ];
       let saved, uploads = 0;
       await page.route('**/*', async route => {
+        if (route.request().url() === 'https://qa.test/admin-pdf-delivery.js')
+          return route.fulfill({ path: root + '/admin-pdf-delivery.js', contentType: 'text/javascript' });
         const req = route.request(), url = req.url();
         if (url.includes('supabase-js')) return route.fulfill({ contentType: 'text/javascript', body: `window.supabase={createClient:()=>({
             auth:{getSession:async()=>({data:{session:{access_token:'test',expires_at:9999999999,user:{id:'test'}}}})},
@@ -83,7 +85,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       assert.equal(await secB().locator('[data-charts-split]').isChecked(), false);
       await secA().locator('[data-chart-dz-en] img[src$="chart-1.png"]').waitFor();
       if (width === 1280) {
-        await page.screenshot({ path: `/home/user/workspace/report-section-charts-${width}.png`, fullPage: false, clip: await secA().boundingBox() });
+        await secA().screenshot({ path: `/home/user/workspace/report-section-charts-${width}.png` });
       }
       // Remove EN only: RU stays, EN slot becomes empty.
       await secA().locator('[data-act="chart-en-del"]').click();
