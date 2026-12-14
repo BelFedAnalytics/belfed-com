@@ -3008,7 +3008,7 @@ function updatePublishHint() {
 let testSendInFlight = false;
 async function onTestSend() {
   if (testSendInFlight) return;
-  if (state.destination === 'timeline') { showTopMsg('Тест себе доступен для отчётов, не для постов ленты.', 'err'); return; }
+  if (state.destination === 'timeline') return onTimelineTestSend();
   const langs = selectedLangs();
   if (langs.length === 0) { showTopMsg('Выберите RU и/или EN для теста.', 'err'); return; }
   const overflows = findBodyOverflows(langs);
@@ -3039,6 +3039,45 @@ async function onTestSend() {
       .map(([l, v]) => l.toUpperCase() + ': ' + (v.error || 'PDF не доставлен'));
     if (failed.length) { showTopMsg('Тест отправлен с ошибками: ' + failed.join('; '), 'err'); return; }
     showTopMsg('Тест отправлен в личку ✓ ' + langs.map(l => l.toUpperCase()).join('+') + '. Отчёт не опубликован, письма не ушли.', 'ok');
+  } finally {
+    btn.disabled = false;
+    testSendInFlight = false;
+  }
+}
+
+// Тест поста ленты: сохраняем черновик и просим analysis-publish прислать превью в личку админа.
+// Действие preview ничего не пишет в базу и не публикует в каналы.
+async function onTimelineTestSend() {
+  const err = validateTimeline(false);
+  if (err) { showTopMsg('Тест не отправлен: ' + err, 'err'); return; }
+  if (!document.getElementById('cb-lang-ru').checked && !document.getElementById('cb-lang-en').checked) {
+    showTopMsg('Выберите RU и/или EN для теста.', 'err'); return;
+  }
+  testSendInFlight = true;
+  const btn = document.getElementById('btn-test-send');
+  btn.disabled = true;
+  try {
+    const id = await saveTimelinePost(true);
+    if (!id) return;
+    showTopMsg('Отправка теста в личку…', 'info');
+    const { data: { session } } = await sb.auth.getSession();
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/analysis-publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}`, 'apikey': SUPABASE_ANON },
+      body: JSON.stringify({ action: 'preview', post_id: id }),
+    });
+    const j = await res.json().catch(() => ({}));
+    const rows = Array.isArray(j.results) ? j.results : [];
+    const bad = rows.filter(r => !r.ok || r.pdf_error)
+      .map(r => String(r.lang).toUpperCase() + ': ' + (r.error || 'PDF не доставлен'));
+    if (!res.ok || j.error) {
+      const det = bad.length ? bad.join('; ') : (j.hint || j.error || res.status);
+      showTopMsg('Тест не отправлен: ' + det, 'err'); return;
+    }
+    if (bad.length) { showTopMsg('Тест отправлен с ошибками: ' + bad.join('; '), 'err'); return; }
+    showTopMsg('Тест отправлен в личку ✓ ' + rows.map(r => String(r.lang).toUpperCase()).join('+') + '. Пост не опубликован, каналы не затронуты.', 'ok');
+  } catch (e) {
+    showTopMsg('Тест не отправлен: ' + (e.message || e), 'err');
   } finally {
     btn.disabled = false;
     testSendInFlight = false;
