@@ -37,6 +37,13 @@ const root = process.argv[2] || process.cwd();
       await page.locator('#tl-body-en').fill('Test body');
       await page.locator('#tl-cat-chips button').first().click();
 
+      // Empty EN text with EN ticked: blocked, nothing is sent.
+      await page.locator('#tl-body-en').fill('');
+      await page.click('#btn-test-send');
+      assert.match(await page.locator('#top-msg').textContent(), /EN текст пуст/);
+      assert.equal(calls.length, 0);
+      await page.locator('#tl-body-en').fill('Test body');
+
       await page.click('#btn-test-send');
       await page.waitForFunction(() => /Тест отправлен/.test(document.getElementById('top-msg').textContent));
       assert.deepEqual(calls.map(c => c.action), ['preview']);

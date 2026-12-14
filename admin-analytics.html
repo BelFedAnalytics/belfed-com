@@ -2726,6 +2726,13 @@ function collectTimelineData(status) {
   };
 }
 
+// Язык с галочкой, но без текста дал бы пустое сообщение в канал: блокируем и подсказываем, что сделать.
+function tlEmptyBodyError(d) {
+  if (d.publish_to_ru && !d.body_ru) return 'RU текст пуст: заполните его или снимите галочку RU';
+  if (d.publish_to_en && !d.body_en) return 'EN текст пуст: заполните его или снимите галочку EN';
+  return null;
+}
+
 function validateTimeline(forPublish) {
   const d = collectTimelineData('draft');
   if (!d.categories.length) return 'выберите хотя бы одну категорию';
@@ -2735,6 +2742,7 @@ function validateTimeline(forPublish) {
     if (!d.publish_to_ru && !d.publish_to_en) return 'выберите хотя бы один язык (RU/EN)';
     if (d.publish_to_ru && !d.headline_ru) return 'RU заголовок пуст';
     if (d.publish_to_en && !d.headline_en) return 'EN заголовок пуст';
+    { const e = tlEmptyBodyError(d); if (e) return e; }
     // Only the article limit can block a TG send: longer texts go out as an article automatically.
     if (!skipTg) {
       if (d.publish_to_ru) {
@@ -3053,6 +3061,7 @@ async function onTimelineTestSend() {
   if (!document.getElementById('cb-lang-ru').checked && !document.getElementById('cb-lang-en').checked) {
     showTopMsg('Выберите RU и/или EN для теста.', 'err'); return;
   }
+  { const e = tlEmptyBodyError(collectTimelineData('draft')); if (e) { showTopMsg('Тест не отправлен: ' + e, 'err'); return; } }
   testSendInFlight = true;
   const btn = document.getElementById('btn-test-send');
   btn.disabled = true;
