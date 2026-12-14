@@ -67,6 +67,9 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
 .dropzone .dz-text{font-size:11px;letter-spacing:2px;opacity:0.7}
 .dropzone .dz-sub{font-size:10px;letter-spacing:1px;opacity:0.5;margin-top:4px}
 .thumbs{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.pdf-slot{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.pdf-lang{font-family:'Courier New',monospace;font-size:11px;font-weight:bold;letter-spacing:1px;border:1px solid #000;padding:2px 6px;background:#eef6ff}
+.pdf-name{font-family:'Courier New',monospace;font-size:11px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#2b6cb0;text-decoration:underline}
 .thumb{position:relative;width:120px;height:80px;border:1px solid #000;background:#000;overflow:hidden}
 .thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .thumb .ix{position:absolute;left:4px;bottom:4px;background:#000;color:#f5f2eb;padding:1px 6px;font-size:10px;letter-spacing:1px}
@@ -351,6 +354,24 @@ header h1{font-size:16px;letter-spacing:3px;font-weight:bold}
       </div>
 
       <div class="field">
+        <label>// PDF ATTACHMENT <span class="hint">optional; separate RU and EN file, up to 20 MB</span></label>
+        <div class="pdf-slot">
+          <span class="pdf-lang">RU</span>
+          <input type="file" id="pdf-file-ru" accept="application/pdf,.pdf" style="display:none">
+          <button class="btn" type="button" id="pdf-pick-ru">[ ATTACH PDF ]</button>
+          <a class="pdf-name" id="pdf-name-ru" target="_blank" rel="noopener" style="display:none"></a>
+          <button class="icon-btn danger" type="button" id="pdf-remove-ru" title="Remove PDF" style="display:none">×</button>
+        </div>
+        <div class="pdf-slot">
+          <span class="pdf-lang">EN</span>
+          <input type="file" id="pdf-file-en" accept="application/pdf,.pdf" style="display:none">
+          <button class="btn" type="button" id="pdf-pick-en">[ ATTACH PDF ]</button>
+          <a class="pdf-name" id="pdf-name-en" target="_blank" rel="noopener" style="display:none"></a>
+          <button class="icon-btn danger" type="button" id="pdf-remove-en" title="Remove PDF" style="display:none">×</button>
+        </div>
+      </div>
+
+      <div class="field">
         <label>// RELATED POSTS <span class="hint">links to other posts, up to 10</span></label>
         <div id="related-list"></div>
         <button class="btn" id="btn-related-add" type="button">[ + ADD LINK ]</button>
@@ -423,7 +444,7 @@ const $ = (s)=>document.querySelector(s);
 const els = {};
 let editingId = null; // currently loaded post for editing
 let parentPostId = null; // when set, this post is a reply/update to parent
-const state = { previewLang:'ru', images:[], related:[] };
+const state = { previewLang:'ru', images:[], related:[], pdf:{ru:null,en:null} };
 const MAX_RELATED = 10, MAX_POST_IMAGES = 4, MAX_ARTICLE_IMAGES = 50; // images: {file?, url, path?, isUploaded}
 
 // hashtag set for asset class
@@ -543,6 +564,10 @@ function initEditor(){
     cntRu:$('#cnt-ru'), cntEn:$('#cnt-en'),
     files:$('#files'), dropzone:$('#dropzone'), thumbs:$('#thumbs'),
     tgFormat:$('#tg-format'), tgFormatHint:$('#tg-format-hint'),
+    pdfFileRu:$('#pdf-file-ru'), pdfFileEn:$('#pdf-file-en'),
+    pdfPickRu:$('#pdf-pick-ru'), pdfPickEn:$('#pdf-pick-en'),
+    pdfNameRu:$('#pdf-name-ru'), pdfNameEn:$('#pdf-name-en'),
+    pdfRemoveRu:$('#pdf-remove-ru'), pdfRemoveEn:$('#pdf-remove-en'),
     btnClear:$('#btn-clear'), btnDraft:$('#btn-draft'), btnPreview:$('#btn-preview'), btnPublish:$('#btn-publish'),
     bubbleHost:$('#bubble-host'), topicName:$('#topic-name'),
     history:$('#history'), topMsg:$('#top-msg'),
@@ -577,6 +602,14 @@ function initEditor(){
   ;['dragenter','dragover'].forEach(ev => els.dropzone.addEventListener(ev, e=>{ e.preventDefault(); els.dropzone.classList.add('dragover'); }));
   ;['dragleave','drop'].forEach(ev => els.dropzone.addEventListener(ev, e=>{ e.preventDefault(); els.dropzone.classList.remove('dragover'); }));
   els.dropzone.addEventListener('drop', e=>{ if (e.dataTransfer.files) addFiles(e.dataTransfer.files); });
+
+  // PDF attachments (RU / EN, separate files)
+  els.pdfPickRu.addEventListener('click', ()=>els.pdfFileRu.click());
+  els.pdfPickEn.addEventListener('click', ()=>els.pdfFileEn.click());
+  els.pdfFileRu.addEventListener('change', e => pdfFileChosen('ru', e.target.files && e.target.files[0]));
+  els.pdfFileEn.addEventListener('change', e => pdfFileChosen('en', e.target.files && e.target.files[0]));
+  els.pdfRemoveRu.addEventListener('click', ()=>{ state.pdf.ru = null; renderPdf('ru'); });
+  els.pdfRemoveEn.addEventListener('click', ()=>{ state.pdf.en = null; renderPdf('en'); });
 
   els.btnClear.addEventListener('click', clearForm);
   els.btnDraft.addEventListener('click', saveDraft);
@@ -709,7 +742,8 @@ async function sendTestEmail(testBtn){
   try {
     flash('info','uploading images...');
     const paths = await uploadPendingImages();
-    const payload = { ...data, image_paths: paths, image_meta: collectImageMeta(paths), status: 'draft', created_by: session.user.id };
+    const pdfs = await uploadPendingPdfs();
+    const payload = { ...data, ...pdfs, image_paths: paths, image_meta: collectImageMeta(paths), status: 'draft', created_by: session.user.id };
     let row;
     if (editingId){
       const { data: r, error } = await sb.from('analysis_posts').update(payload).eq('id', editingId).select('id').maybeSingle();
@@ -1156,6 +1190,63 @@ async function uploadPendingImages(){
   return uploaded;
 }
 
+// ================= PDF ATTACHMENT =================
+const MAX_PDF_MB = 20;
+function pdfNameOf(item){
+  if (!item) return '';
+  if (item.name) return item.name;
+  try { return decodeURIComponent(String(item.url||'').split('/').pop() || ''); } catch(e){ return item.url || ''; }
+}
+function pdfFileChosen(lang, file){
+  if (!file) return;
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  if (!isPdf){ flash('err','PDF attachment: choose a PDF file'); return; }
+  if (file.size > MAX_PDF_MB * 1024 * 1024){ flash('err','PDF attachment: file larger than ' + MAX_PDF_MB + ' MB'); return; }
+  state.pdf[lang] = { file, name: file.name, url: null, path: null };
+  renderPdf(lang);
+}
+function renderPdf(lang){
+  const pick = lang==='ru' ? els.pdfPickRu : els.pdfPickEn;
+  const nameEl = lang==='ru' ? els.pdfNameRu : els.pdfNameEn;
+  const rm = lang==='ru' ? els.pdfRemoveRu : els.pdfRemoveEn;
+  const item = state.pdf[lang];
+  if (!item){
+    pick.style.display=''; nameEl.style.display='none'; rm.style.display='none';
+    nameEl.textContent=''; nameEl.removeAttribute('href');
+    const fileInput = lang==='ru' ? els.pdfFileRu : els.pdfFileEn;
+    if (fileInput) fileInput.value = '';
+    return;
+  }
+  pick.style.display='none';
+  nameEl.textContent = pdfNameOf(item);
+  if (item.url) nameEl.href = item.url;
+  nameEl.style.display='';
+  rm.style.display='';
+}
+// Upload the picked PDFs (skips already uploaded). Returns the final
+// pdf_url_ru / pdf_url_en for the row payload (null = no attachment).
+async function uploadPendingPdfs(){
+  const out = { pdf_url_ru: null, pdf_url_en: null };
+  const session = (await sb.auth.getSession()).data.session;
+  if (!session) throw new Error('no_session');
+  const userId = session.user.id;
+  for (const lang of ['ru','en']){
+    const item = state.pdf[lang];
+    out['pdf_url_'+lang] = (item && item.url) || null;
+    if (!item || item.url || !item.file) continue;
+    const path = userId + '/pdf/' + Date.now() + '_' + lang + '.pdf';
+    const { error } = await sb.storage.from('analysis-images').upload(path, item.file, {
+      cacheControl: '3600', upsert: false, contentType: 'application/pdf'
+    });
+    if (error) throw new Error('pdf_upload_failed: ' + error.message);
+    item.url = SUPABASE_URL + '/storage/v1/object/public/analysis-images/' + path;
+    item.path = path;
+    out['pdf_url_'+lang] = item.url;
+    renderPdf(lang);
+  }
+  return out;
+}
+
 // ================= COLLECT FORM DATA =================
 function collectFormData(){
   return {
@@ -1210,7 +1301,8 @@ async function saveDraft(){
   try {
     flash('info','uploading images...');
     const paths = await uploadPendingImages();
-    const payload = { ...data, image_paths: paths, image_meta: collectImageMeta(paths), status: 'draft' };
+    const pdfs = await uploadPendingPdfs();
+    const payload = { ...data, ...pdfs, image_paths: paths, image_meta: collectImageMeta(paths), status: 'draft' };
     const session = (await sb.auth.getSession()).data.session;
     payload.created_by = session.user.id;
 
@@ -1244,7 +1336,8 @@ async function previewTelegram(){
   try {
     flash('info','uploading images...');
     const paths = await uploadPendingImages();
-    const payload = { ...data, image_paths: paths, image_meta: collectImageMeta(paths) };
+    const pdfs = await uploadPendingPdfs();
+    const payload = { ...data, ...pdfs, image_paths: paths, image_meta: collectImageMeta(paths) };
     const session = (await sb.auth.getSession()).data.session;
     payload.created_by = session.user.id;
 
@@ -1325,7 +1418,8 @@ async function publish(){
   try {
     flash('info','uploading images...');
     const paths = await uploadPendingImages();
-    const payload = { ...data, image_paths: paths, image_meta: collectImageMeta(paths), status: 'draft' };
+    const pdfs = await uploadPendingPdfs();
+    const payload = { ...data, ...pdfs, image_paths: paths, image_meta: collectImageMeta(paths), status: 'draft' };
     const session = (await sb.auth.getSession()).data.session;
     payload.created_by = session.user.id;
 
@@ -1459,7 +1553,7 @@ function resetAfterPublish(){
   if (fb) fb.remove();
   const lb = document.getElementById('lead-banner');
   if (lb) lb.remove();
-  state.images=[]; renderThumbs(); setRelated([]); updateCounters(); updateReplyVisibility(); render();
+  state.images=[]; state.pdf={ru:null,en:null}; renderThumbs(); renderPdf('ru'); renderPdf('en'); setRelated([]); updateCounters(); updateReplyVisibility(); render();
 }
 
 async function isAlreadyPublished(id){
@@ -1600,6 +1694,11 @@ async function loadIntoEditor(id){
     };
   });
   renderThumbs(); updateCounters(); updateReplyVisibility(); render();
+  state.pdf = {
+    ru: data.pdf_url_ru ? { url: data.pdf_url_ru, name: null } : null,
+    en: data.pdf_url_en ? { url: data.pdf_url_en, name: null } : null
+  };
+  renderPdf('ru'); renderPdf('en');
   setRelated(data.related_links);
   // Handle parent if present
   if (parentPostId){
@@ -1629,7 +1728,7 @@ async function startReplyTo(parentId){
   editingId = null;
   parentPostId = null;
   document.querySelectorAll('input[type=text],input[type=url],textarea').forEach(i => i.value='');
-  state.images=[]; renderThumbs(); setRelated([]);
+  state.images=[]; state.pdf={ru:null,en:null}; renderThumbs(); renderPdf('ru'); renderPdf('en'); setRelated([]);
   els.chRu.checked = true; els.chEn.checked = true;
   const url = new URL(location.href);
   url.searchParams.set('reply_to', parentId);
@@ -1702,7 +1801,7 @@ function clearFormSilent(){
   els.tags.value='#equities'; els.type.value='update'; els.type.disabled=false; els.assetClass.value='stocks';
   if (els.tgFormat) els.tgFormat.value='post';
   const banner = document.getElementById('parent-banner'); if (banner) banner.style.display='none';
-  state.images=[]; renderThumbs(); setRelated([]); updateCounters(); updateReplyVisibility(); render();
+  state.images=[]; state.pdf={ru:null,en:null}; renderThumbs(); renderPdf('ru'); renderPdf('en'); setRelated([]); updateCounters(); updateReplyVisibility(); render();
 }
 
 checkAdminAndShow();
