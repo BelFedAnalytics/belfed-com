@@ -63,6 +63,7 @@ body{background-color:#f5f2eb;font-family:'Courier New',Courier,monospace;color:
 
 </div>
 <script src="/belfed-confirm.js"></script>
+<script src="/research-signup-return.js"></script>
 <script>
 (function () {
   var SUPABASE_URL = 'https://obujqvqqmyfcfflhqvud.supabase.co';
@@ -130,6 +131,8 @@ body{background-color:#f5f2eb;font-family:'Courier New',Courier,monospace;color:
     try { history.replaceState(null, '', window.location.pathname); } catch (e) {}
 
     if (result.ok) {
+      // Signup started on a report page: go back to that report.
+      if (window.BelfedSignupReturn && window.BelfedSignupReturn.resume(result.session)) return;
       show('success');
       startCountdown();
       return;
