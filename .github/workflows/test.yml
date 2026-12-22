@@ -46,3 +46,7 @@ jobs:
         run: node tests/fallback-dots.test.js
       - name: Run video-review provider safety tests
         run: node --test tests/video-reviews.test.js
+      - name: Syntax check report-page signup
+        run: node --check research-signup.js && node --check research-signup-return.js
+      - name: Run report-page signup tests
+        run: node --test tests/research-signup.test.cjs

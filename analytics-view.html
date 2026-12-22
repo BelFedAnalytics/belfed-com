@@ -67,6 +67,8 @@ header.topbar h1{font-size:18px;letter-spacing:3px;font-weight:bold}
 .tg-cta{margin:36px 0;text-align:center;border:1px dashed #000;padding:22px;background:#fff}
 .tg-cta a{display:inline-block;margin-top:10px;padding:10px 22px;background:#000;color:#f5f2eb;text-decoration:none;font-size:12px;letter-spacing:2px}
 .tg-cta a:hover{background:#222}
+.welcome-note{margin-bottom:18px;padding:12px 14px;border:1px dashed #000;background:#fff;font-size:12px;line-height:1.6}
+.welcome-note a{color:#000}
 .draft-banner{margin-bottom:18px;padding:10px 14px;border:1px dashed #c00;background:#fff5f5;color:#900;font-size:11px;letter-spacing:2px;text-transform:uppercase;text-align:center}
 
 /* Login + Expired screens (match dashboard) */
@@ -442,7 +444,13 @@ function renderReport() {
     `;
   }).join('');
 
+  const fromSignup = new URLSearchParams(location.search).get('from') === 'signup';
+  const welcomeHtml = fromSignup
+    ? '<div class="welcome-note">You are signed in and the report is open. To hear about new reports on Telegram, <a href="https://t.me/BelFedFreeEN" target="_blank" rel="noopener">follow the free channel</a>.</div>'
+    : '';
+
   document.getElementById('content').innerHTML = `
+    ${welcomeHtml}
     <div class="report-meta">${escapeHtml(dateStr)} · ${escapeHtml(typeStr)}${pdfHtml}</div>
     <div class="report-title">${escapeHtml(title)}</div>
     ${subtitleHtml}

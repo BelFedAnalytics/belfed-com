@@ -66,6 +66,13 @@ async function getHtml(url) {
   return html;
 }
 
+// Report pages load the signup card script; it decides on its own where to act.
+function withSignupCard(html) {
+  const end = html.lastIndexOf("</body>");
+  if (end === -1) return html;
+  return html.slice(0, end) + '  <script src="/research-signup.js" defer></script>\n' + html.slice(end);
+}
+
 function isSafeSlug(s) {
   return typeof s === "string" && /^[a-z0-9][a-z0-9-]{2,140}$/.test(s);
 }
@@ -110,7 +117,7 @@ async function main() {
   for (const [rel, html] of pages) {
     const abs = path.join(ROOT, rel);
     await mkdir(path.dirname(abs), { recursive: true });
-    await writeFile(abs, html, "utf8");
+    await writeFile(abs, rel === "research/index.html" ? html : withSignupCard(html), "utf8");
   }
 
   // ---- 3. drop slug directories that are no longer public
