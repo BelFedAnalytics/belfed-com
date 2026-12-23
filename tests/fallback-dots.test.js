@@ -1,6 +1,6 @@
 // Regression test for the offline/degraded fallback path of the results pages.
 //
-// Bug reproduced here: when the live gviz CSV fetch fails, trades.html and
+// Bug reproduced here: when the live trades-feed CSV fetch fails, trades.html and
 // equities-trades.html fall back to trades-fallback-{crypto,equities}.json and
 // pass those rows straight to handleRows, which reads the Members-Signal flag at
 // a fixed index (crypto r[14], equities r[19]). The fallback files used to be
@@ -70,7 +70,7 @@ function renderDots(rows, msIdx) {
 function simulateLiveFailure(csvUrl, fallbackUrl, fallbackRows) {
   let delivered = null;
   const handleRows = (rows) => { delivered = rows; };
-  const fetchWithTimeout = (url) => Promise.reject(new Error('live gviz down: ' + url));
+  const fetchWithTimeout = (url) => Promise.reject(new Error('live feed down: ' + url));
   const fetch = (url) => {
     if (url === fallbackUrl) return Promise.resolve({ json: () => Promise.resolve(fallbackRows) });
     return Promise.reject(new Error('unexpected url ' + url));
@@ -103,7 +103,7 @@ async function runFor(label, html, fb, isCrypto, fallbackUrl, msIdxExpected) {
   assert(/handleRows\(parseCSV\(text\)\)/.test(html), 'live path is unchanged (still handleRows(parseCSV(text)))');
 
   // Simulate the failure and assert the fallback rows actually arrive.
-  const delivered = await simulateLiveFailure('gviz-csv-url', fallbackUrl, fb);
+  const delivered = await simulateLiveFailure('feed-csv-url', fallbackUrl, fb);
   assert(delivered === fb, 'on live-fetch failure, handleRows receives the fallback rows');
 
   const { dots, closed } = renderDots(delivered, msIdx);

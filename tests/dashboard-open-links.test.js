@@ -33,14 +33,17 @@ function extractFunction(name) {
 }
 
 console.log('EN dashboard open-position links');
-ok(/<table id="openTable">[\s\S]*?data-col="entryDate">Entry Date<\/th>[\s\S]*?<th>Telegram<\/th>/.test(html),
-  'open positions table shows Entry Date and Telegram columns');
+ok(/<table id="openTable">[\s\S]*?data-col="entryDate">Entry Date<\/th>\s*<th>History<\/th>/.test(html),
+  'open positions table shows Entry Date and History columns');
 ok(/tgUrl:\(r\[12\]\|\|''\)\.trim\(\)/.test(html),
   'Google Sheet Telegram URL remains a supported fallback');
 ok(/rpc\('get_open_position_links'\)/.test(html),
   'open-position link metadata is loaded through the restricted RPC');
-ok(/await enrichOpenTelegramLinks\(allTrades\)/.test(html),
-  'trades are enriched before the first render');
+ok(!/await enrichOpenTelegramLinks\(/.test(html) &&
+  /fetchLivePrices\(allTrades\);\n[^\n]*\nif\(!window\._feedPublic\)enrichOpenTelegramLinks\(allTrades\)\.then\(function\(\)\{if\(seq!==window\._feedSeq\)return;renderOpenTrades\(allTrades\);renderOpenedThisWeek\(allTrades\);\}/.test(html),
+  'links are loaded after the table is rendered and never hold it back');
+ok(/rpc\('get_open_position_links'\);if\(seq!==window\._feedSeq\)return;/.test(html),
+  'a links answer is not written into a load that was replaced');
 ok(/<td>'\+t\.entryDate\+'<\/td><td>'\+telegramLink\(t\.tgUrl\)/.test(html),
   'open rows render the entry date followed by the Telegram opening link');
 ok(/renderClosedWeekRows[\s\S]*?tvLink\(t\.tvUrl\)/.test(html),

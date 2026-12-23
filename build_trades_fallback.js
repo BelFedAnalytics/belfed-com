@@ -1,7 +1,7 @@
 'use strict';
 
 // Regenerates the offline/degraded fallback datasets consumed by the results
-// pages when the live Google-Sheets gviz CSV cannot be fetched:
+// pages when the live trades-feed CSV cannot be fetched:
 //
 //   trades.html          -> fetch('trades-fallback-crypto.json')   -> handleRows(rows)
 //   equities-trades.html -> fetch('trades-fallback-equities.json') -> handleRows(rows)
@@ -15,6 +15,10 @@
 // back at the exact consumed index, so a live-fetch failure yields the same
 // dots as the live feed. Only the Members-Signal cell is added; every other
 // existing fallback value is preserved byte-for-byte.
+//
+// The fallback files are public. Whatever the inputs contain, only the header
+// row and closed trades are written (closedOnly below): a trade that is open,
+// partially closed, merged or carries any other status never reaches the file.
 //
 // Usage:
 //   node build_trades_fallback.js [cryptoSnapshot.json] [equitiesSnapshot.json]
@@ -65,6 +69,14 @@ function enrich(fallbackRows, signalMap, msIdx) {
   return { rows: out, filled };
 }
 
+// Publication filter, deny by default: keep the header row and the data rows
+// whose status is exactly "closed" (trimmed, case-insensitive). Everything else
+// is dropped, including rows with an empty or unknown status.
+function closedOnly(rows) {
+  return rows.filter((r, i) => i === 0 ||
+    (isDataRow(r) && String(r[3] == null ? '' : r[3]).trim().toLowerCase() === 'closed'));
+}
+
 function run() {
   const repoDir = __dirname;
   const cryptoSnapPath = process.argv[2] || path.join(DEFAULT_SNAP_DIR, 'crypto_rows.json');
@@ -85,14 +97,16 @@ function run() {
     const fallback = JSON.parse(fs.readFileSync(fbPath, 'utf8'));
 
     const signalMap = buildSignalMap(snapshot, t.msIdx);
-    const { rows, filled } = enrich(fallback, signalMap, t.msIdx);
+    const { rows: enriched, filled } = enrich(fallback, signalMap, t.msIdx);
+    const rows = closedOnly(enriched);
 
     fs.writeFileSync(fbPath, JSON.stringify(rows));
     console.log(t.name + ': wrote ' + t.fallback + ' — Members-Signal filled on ' +
-      filled + ' rows (idx ' + t.msIdx + ')');
+      filled + ' rows (idx ' + t.msIdx + '), ' + (enriched.length - rows.length) +
+      ' non-closed row(s) dropped');
   }
 }
 
 if (require.main === module) run();
 
-module.exports = { normDate, rowKey, isDataRow, buildSignalMap, enrich, MS_IDX };
+module.exports = { normDate, rowKey, isDataRow, buildSignalMap, enrich, closedOnly, MS_IDX };

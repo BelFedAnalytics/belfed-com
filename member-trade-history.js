@@ -178,11 +178,15 @@
 
   var dataPromise = null;
   var positions = [];
+  // Bumped by reset(): answers asked for before it are ignored.
+  var gen = 0;
   function load() {
     if (dataPromise) return dataPromise;
+    var g = gen;
     dataPromise = new Promise(function (resolve) {
       var tries = 0;
       (function wait() {
+        if (g !== gen) return resolve(null);
         var c = window.supaClient;
         if (!c || !c.rpc) { if (++tries < 60) return setTimeout(wait, 250); return resolve(null); }
         c.auth.getSession().then(function (s) {
@@ -190,10 +194,14 @@
             if (++tries < 60) return setTimeout(wait, 500);
             return resolve(null);
           }
+          if (g !== gen) return resolve(null);
           c.rpc("member_position_history").then(async function (res) {
+            if (g !== gen) return resolve(null);
             if (res.error || !res.data) { console.warn("[BFD history]", res.error); return resolve(null); }
-            positions = res.data.positions || [];
-            await signMedia(c, positions);
+            var list = res.data.positions || [];
+            await signMedia(c, list);
+            if (g !== gen) return resolve(null);
+            positions = list;
             resolve(positions);
           }, function (err) { console.warn("[BFD history]", err); resolve(null); });
         });
@@ -212,8 +220,9 @@
     if (indexPromise) return indexPromise;
     var c = window.supaClient;
     if (!c || !c.rpc) return Promise.resolve([]);
+    var g = gen;
     indexPromise = Promise.resolve(c.rpc("member_closed_position_index")).then(function (res) {
-      if (res && !res.error && Array.isArray(res.data)) closedIndex = res.data;
+      if (g === gen && res && !res.error && Array.isArray(res.data)) closedIndex = res.data;
       return closedIndex;
     }, function () { return closedIndex; });
     return indexPromise;
@@ -223,9 +232,11 @@
     if (known) return Promise.resolve(known);
     var c = window.supaClient;
     if (!c || !c.rpc) return Promise.resolve(null);
+    var g = gen;
     return Promise.resolve(c.rpc("member_position_card", { p_id: id })).then(async function (res) {
-      if (!res || res.error || !res.data || !res.data.id) return null;
+      if (g !== gen || !res || res.error || !res.data || !res.data.id) return null;
       await signMedia(c, [res.data]);
+      if (g !== gen) return null;
       cards[id] = res.data;
       return res.data;
     }, function () { return null; });
@@ -437,6 +448,7 @@
   }
   function openModal(trigger, title, html) {
     if (!overlay) buildOverlay();
+    else if (!overlay.parentNode) document.body.appendChild(overlay);
     lastFocused = trigger;
     titleEl.textContent = title;
     bodyEl.innerHTML = html;
@@ -522,9 +534,11 @@
       });
     });
   }
+  var observing = false;
   function observe() {
       decorateAll();
-      if (!window.MutationObserver) return;
+      if (!window.MutationObserver || observing) return;
+      observing = true;
       var pending = false;
       new MutationObserver(function () {
         if (pending) return;
@@ -535,8 +549,29 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 
-  // Exposed for tests only.
+  // Sign-out or lost access (called by the dashboard): the card window is closed
+  // and taken out of the page, loaded positions are forgotten, answers still on
+  // the way are ignored. Loading then waits for a session again, as on page load;
+  // with stop = true (the page is being left) nothing is asked for again.
+  function hasData() {
+    return positions.length > 0 || closedIndex.length > 0 || Object.keys(cards).length > 0;
+  }
+  function reset(stop) {
+    gen++;
+    positions = []; closedIndex = []; cards = {};
+    dataPromise = null; indexPromise = null;
+    if (overlay) {
+      overlay.hidden = true;
+      document.body.style.overflow = "";
+      titleEl.textContent = ""; bodyEl.innerHTML = "";
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    }
+    lastFocused = null;
+    if (!stop) start();
+  }
+
+  // reset/hasData are used by the dashboard, the rest is exposed for tests only.
   window.__BFD_MTH__ = { cleanText: cleanText, buildSteps: buildSteps, renderCard: renderCard,
     findPosition: findPosition, _set: function (list) { positions = list; },
-    _setIndex: function (list) { closedIndex = list; } };
+    _setIndex: function (list) { closedIndex = list; }, reset: reset, hasData: hasData };
 })();

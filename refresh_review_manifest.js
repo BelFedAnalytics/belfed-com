@@ -3,11 +3,12 @@
  * Automatic post-close refresh for trade_review_cards.json.
  *
  * A trade closing on the Google Sheet updates trades.html immediately (the page
- * reads the sheet live), but the Review card manifest is a build artifact. Until
+ * reads the ledger feed live), but the Review card manifest is a build artifact. Until
  * it is rebuilt the just-closed trade renders the history-free fallback card.
  * This script closes that gap unattended:
  *
- *   1. Fetch the live ledger worksheets as CSV (public gviz export, no secret).
+ *   1. Fetch the ledger worksheets as CSV from the trades-feed function in its
+ *      public mode (header + closed trades only, no secret).
  *   2. Fetch the subscriber-signal lifecycle through the token-gated Supabase RPC
  *      export_review_card_data, which returns only closed archived positions and
  *      is already field-whitelisted server-side. The whitelist below is applied
@@ -39,7 +40,6 @@ const fs = require('fs');
 const path = require('path');
 const B = require(path.join(__dirname, 'build_review_manifest.js'));
 
-const SHEET_ID = '1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo';
 // gid + worksheet name as used by build_review_manifest.js MS_IDX / sheet_row_id.
 const WORKSHEETS = [
   { key: 'crypto', ws: 'Crypto', gid: '1219794768' },
@@ -101,44 +101,180 @@ function parseCsv(text) {
   return rows;
 }
 
-// reconcile() addresses a row as sheet row i+1, matching the Sheets-API export
-// the manifest was originally built from. The gviz CSV drops the merged banner
-// rows, so its indices sit a constant offset earlier. Rather than hard-coding
-// that offset — a silent card mix-up the day someone inserts a header row — it
-// is recovered from the data: the offset that makes the most sheet_row_id
-// tickers land on a row with the same ticker wins.
-function detectOffset(csvRows, positions, ws, maxOffset) {
-  const want = [];
+// reconcile() addresses a row as sheet row i+1 and looks the position up by
+// "<worksheet>:<i+1>" (sheet_row_id). The public trades-feed omits every row that
+// is not a closed trade, so a feed index says nothing about the sheet row number
+// and no constant offset can be recovered. Rows are therefore placed BY CONTENT:
+// a feed row belongs to a position when ticker, direction, entry date and exit
+// date all agree — the very four fields reconcile() re-checks before it attaches
+// a position — and it is then put at index n-1, where n comes from that
+// position's sheet_row_id.
+//
+// Rules, in order (nothing is ever guessed):
+//   * key seen once among the positions and once among the feed rows -> matched;
+//   * key seen k>1 times on BOTH sides with the same count -> the feed keeps the
+//     sheet order, so the k rows are paired with the k positions in ascending
+//     sheet row number. The pairing is accepted only if it does not contradict
+//     the order of the uniquely matched rows around it; otherwise all k
+//     positions are reported as ambiguous and left alone;
+//   * key with different counts on the two sides -> ambiguous, left alone;
+//   * key with no feed row -> unmatched, left alone.
+// A position that is left alone gets no row at its index, so reconcile() cannot
+// attach it and its card is not touched. Feed rows that belong to no position go
+// to free indices (>= 3, never a position's own index) in feed order: they still
+// take part in reconcile()'s pair-alias bookkeeping but can never pick up a
+// position.
+function contentKey(ticker, direction, entryISO, exitISO) {
+  return String(ticker || '').toUpperCase() + '|' +
+    String(direction || '').trim().toLowerCase() + '|' + entryISO + '|' + exitISO;
+}
+// Supabase timestamp -> ISO date, as build_review_manifest.js reads it.
+function tsISO(t) { return String(t == null ? '' : t).trim().slice(0, 10); }
+
+// sheet_row_id is "<worksheet name>:<1-based sheet row>".
+const SHEET_ROW_ID_RE = /^(.+):(\d+)$/;
+
+// Positions no worksheet pass can place: sheet_row_id is not in the expected
+// form, or it names a worksheet this script does not read. They take part in
+// no "matched N of M" line, so they are counted here and reported on their own.
+function unplacedPositions(positions) {
+  const known = new Set(WORKSHEETS.map(w => w.ws));
+  const malformed = [], unknownWorksheet = [];
   for (const p of positions || []) {
-    const m = String(p.sheet_row_id || '').match(/^(.+):(\d+)$/);
-    if (m && m[1] === ws) want.push({ n: parseInt(m[2], 10), ticker: String(p.ticker || '').toUpperCase() });
+    const sid = String((p && p.sheet_row_id) || '');
+    const m = sid.match(SHEET_ROW_ID_RE);
+    if (!m || parseInt(m[2], 10) < 1) malformed.push(sid);
+    else if (!known.has(m[1])) unknownWorksheet.push(sid);
   }
-  let best = { offset: null, hits: 0 };
-  for (let off = 0; off <= (maxOffset == null ? 5 : maxOffset); off++) {
-    let hits = 0;
-    for (const w of want) {
-      const r = csvRows[w.n - 1 - off];
-      if (r && String(r[1] || '').trim().toUpperCase() === w.ticker) hits++;
-    }
-    if (hits > best.hits) best = { offset: off, hits };
-  }
-  return best;
+  return { malformed, unknownWorksheet };
 }
 
-// Pad the CSV rows so index i is sheet row i+1, i.e. the exact shape
-// build_review_manifest.js expects.
-function alignRows(csvRows, offset) {
-  const pad = [];
-  for (let i = 0; i < offset; i++) pad.push([]);
-  return pad.concat(csvRows);
+// Values that reach the build log are cut down to a harmless alphabet first.
+function logSafe(v) {
+  return String(v).replace(/[^A-Za-z0-9 _.:-]/g, '?').slice(0, 40);
+}
+function logList(list, max) {
+  const shown = list.slice(0, max).map(logSafe).join(', ');
+  return list.length > max ? shown + ', ... (' + (list.length - max) + ' more)' : shown;
+}
+
+function unplacedReport(u) {
+  const lines = [];
+  if (u.malformed.length) {
+    lines.push('::warning title=review manifest::' + u.malformed.length +
+      ' position(s) with a malformed sheet_row_id, not counted in any worksheet, cards left untouched');
+  }
+  if (u.unknownWorksheet.length) {
+    lines.push('::warning title=review manifest::' + u.unknownWorksheet.length +
+      ' position(s) on an unknown worksheet, not counted in any worksheet, cards left untouched: ' +
+      logList(u.unknownWorksheet, 20));
+  }
+  return lines;
+}
+
+// Two positions can share one card key (same worksheet, direction, ticker,
+// entry date and exit date). fill() then writes the card of the later sheet row
+// over the earlier one, and both trades show that card. The behaviour is left
+// as it is; the overlap is only counted so that it is visible in the log.
+function cardKeyCollisions(rows) {
+  const byKey = {};
+  for (const r of rows || []) {
+    if (!(r.fullyClosed && r.enHistory === 'yes' && r.cardKind !== 'manual')) continue;
+    (byKey[r.safeKey] = byKey[r.safeKey] || []).push(r.sid);
+  }
+  return Object.keys(byKey).filter(k => byKey[k].length > 1)
+    .map(k => ({ key: k, positions: byKey[k] }));
+}
+
+function collisionReport(collisions) {
+  if (!collisions.length) return [];
+  const sids = [].concat.apply([], collisions.map(c => c.positions));
+  return ['::warning title=review manifest::' + collisions.length + ' card key(s) shared by ' + sids.length +
+    ' positions, the card of the last sheet row is shown for each of them: ' + logList(sids, 20)];
 }
 
 function alignWorksheet(csvRows, positions, ws) {
-  const det = detectOffset(csvRows, positions, ws);
-  // No position maps into this worksheet (or none matched): nothing can be
-  // filled for it anyway, so keep the rows unshifted rather than guessing.
-  const offset = det.offset == null ? 0 : det.offset;
-  return { rows: alignRows(csvRows, offset), offset, hits: det.hits };
+  const want = [];
+  for (const p of positions || []) {
+    // Positions skipped here are counted by unplacedPositions().
+    const m = String(p.sheet_row_id || '').match(SHEET_ROW_ID_RE);
+    if (!m || m[1] !== ws || parseInt(m[2], 10) < 1) continue;
+    want.push({
+      sid: p.sheet_row_id, n: parseInt(m[2], 10),
+      key: contentKey(p.ticker, p.direction, tsISO(p.opened_at), tsISO(p.closed_at)),
+    });
+  }
+  want.sort((a, b) => a.n - b.n);
+  const wantByKey = {};
+  for (const w of want) (wantByKey[w.key] = wantByKey[w.key] || []).push(w);
+
+  // Data rows only: reconcile() skips rows without a ticker and the label row.
+  const data = [];
+  (csvRows || []).forEach(function (r, f) {
+    const ticker = String((r && r[1]) || '').trim();
+    if (!ticker || ticker.toLowerCase() === 'ticker') return;
+    data.push({ f: f, row: r, n: null, key: contentKey(ticker, r[2], B.toISO(r[4]), B.toISO(r[5])) });
+  });
+  const dataByKey = {};
+  for (const d of data) (dataByKey[d.key] = dataByKey[d.key] || []).push(d);
+
+  const unmatched = [], ambiguous = [], pairs = [];
+  for (const key of Object.keys(wantByKey)) {
+    const ws_ = wantByKey[key], ds = dataByKey[key] || [];
+    if (!ds.length) { for (const w of ws_) unmatched.push(w.sid); continue; }
+    if (ws_.length !== ds.length) { for (const w of ws_) ambiguous.push(w.sid); continue; }
+    pairs.push({ unique: ws_.length === 1, ws: ws_, ds: ds });
+  }
+  // Unique matches first: they are the anchors the duplicate groups are checked
+  // against.
+  for (const p of pairs) if (p.unique) p.ds[0].n = p.ws[0].n;
+  for (const p of pairs) {
+    if (p.unique) continue;
+    let consistent = true;
+    for (let k = 0; k < p.ds.length && consistent; k++) {
+      const f = p.ds[k].f, n = p.ws[k].n;
+      for (const d of data) {
+        if (d.n == null || d.key === p.ds[k].key) continue;
+        if ((d.f < f && d.n >= n) || (d.f > f && d.n <= n)) { consistent = false; break; }
+      }
+    }
+    if (consistent) for (let k = 0; k < p.ds.length; k++) p.ds[k].n = p.ws[k].n;
+    else for (const w of p.ws) ambiguous.push(w.sid);
+  }
+
+  const reserved = new Set(want.map(w => w.n - 1));
+  const rows = [];
+  let matched = 0;
+  for (const d of data) if (d.n != null) { rows[d.n - 1] = d.row; matched++; }
+  let cursor = 3;
+  for (const d of data) {
+    if (d.n != null) { cursor = Math.max(cursor, d.n); continue; }
+    while (reserved.has(cursor) || rows[cursor] !== undefined) cursor++;
+    rows[cursor++] = d.row;
+  }
+  for (let i = 0; i < rows.length; i++) if (rows[i] === undefined) rows[i] = [];
+  const byRow = (a, b) => parseInt(a.split(':').pop(), 10) - parseInt(b.split(':').pop(), 10);
+  return {
+    rows, total: want.length, matched,
+    unmatched: unmatched.sort(byRow), ambiguous: ambiguous.sort(byRow),
+  };
+}
+
+// Log lines for one worksheet. A position that could not be placed is never a
+// silent miss: it is listed by sheet_row_id as a GitHub Actions warning. The run
+// itself goes on (it is scheduled every 15 minutes); the affected cards are
+// simply left as they are.
+function alignmentReport(ws, feedRows, a) {
+  const lines = [ws + ': matched ' + a.matched + ' of ' + a.total + ' position(s) (' + feedRows + ' feed rows)'];
+  if (a.unmatched.length) {
+    lines.push('::warning title=review manifest::' + ws + ': no feed row for ' + a.unmatched.length +
+      ' closed position(s), cards left untouched: ' + a.unmatched.join(', '));
+  }
+  if (a.ambiguous.length) {
+    lines.push('::warning title=review manifest::' + ws + ': duplicate trade key, ' + a.ambiguous.length +
+      ' position(s) not matched, cards left untouched: ' + a.ambiguous.join(', '));
+  }
+  return lines;
 }
 
 // Pure core: given aligned sheet rows, sanitized positions and the current
@@ -154,6 +290,7 @@ function buildUpdate(alignedCrypto, alignedEquities, positions, manifest) {
     manifest: next,
   };
   const rows = B.reconcile(src);
+  const collisions = cardKeyCollisions(rows);
   const { upgraded, pruned } = B.fill(rows, next);
   const resultDiscrepancies = rows.filter(r => r.fullyClosed && r.pos &&
     B.fmtR(r.result) !== B.fmtR(r.pos.result_rr)).map(r => ({
@@ -165,6 +302,7 @@ function buildUpdate(alignedCrypto, alignedEquities, positions, manifest) {
     upgraded: upgraded.map(r => ({ ticker: r.ticker, asset: r.asset, key: r.safeKey })),
     pruned,
     resultDiscrepancies,
+    collisions,
   };
 }
 
@@ -176,9 +314,11 @@ async function fetchText(url, headers) {
   return res.text();
 }
 
-async function fetchWorksheet(gid) {
-  const url = 'https://docs.google.com/spreadsheets/d/' + SHEET_ID +
-    '/gviz/tq?tqx=out:csv&gid=' + gid + '&single=true';
+// No Authorization header: the feed answers in its public mode, so a row that
+// is not a closed trade never reaches this script or the repository.
+async function fetchWorksheet(gid, baseUrl) {
+  const url = String(baseUrl || DEFAULT_SUPABASE_URL).replace(/\/+$/, '') +
+    '/functions/v1/trades-feed?gid=' + gid;
   return parseCsv(await fetchText(url));
 }
 
@@ -285,18 +425,19 @@ async function main() {
   const positions = await fetchLifecycle(cfg.baseUrl, cfg.publishableKey, cfg.token);
   console.log(RPC_NAME + ': ' + positions.length + ' closed position(s) exported.');
   const sheets = {};
-  for (const w of WORKSHEETS) sheets[w.key] = await fetchWorksheet(w.gid);
+  for (const w of WORKSHEETS) sheets[w.key] = await fetchWorksheet(w.gid, cfg.baseUrl);
 
   const aligned = {};
   for (const w of WORKSHEETS) {
     const a = alignWorksheet(sheets[w.key], positions, w.ws);
     aligned[w.key] = a.rows;
-    console.log(w.ws + ': ' + sheets[w.key].length + ' csv rows, row offset ' + a.offset +
-      ' (' + a.hits + ' sheet_row_id ticker matches)');
+    for (const line of alignmentReport(w.ws, sheets[w.key].length, a)) console.log(line);
   }
+  for (const line of unplacedReport(unplacedPositions(positions))) console.log(line);
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const res = buildUpdate(aligned.crypto, aligned.equities, positions, manifest);
+  for (const line of collisionReport(res.collisions)) console.log(line);
   for (const d of res.resultDiscrepancies) {
     console.warn(`ACCOUNTING_REVIEW ${d.key}: published=${d.published}, database=${d.database}; no accounting values changed`);
   }
@@ -323,8 +464,9 @@ if (require.main === module) {
 }
 
 module.exports = {
-  parseCsv, sanitizePosition, sanitizePositions, detectOffset, alignRows,
-  alignWorksheet, buildUpdate, WORKSHEETS, RPC_NAME,
+  parseCsv, sanitizePosition, sanitizePositions, contentKey,
+  alignWorksheet, alignmentReport, unplacedPositions, unplacedReport,
+  cardKeyCollisions, collisionReport, buildUpdate, WORKSHEETS, RPC_NAME,
   rpcRequest, groupLifecycle, fetchLifecycle, resolveConfig,
   SAFE_POSITION, SAFE_EVENT, SAFE_EVENT_PAYLOAD, SAFE_PARTIAL,
 };

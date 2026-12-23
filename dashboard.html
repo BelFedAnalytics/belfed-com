@@ -4,7 +4,7 @@
 <meta name="robots" content="noindex,nofollow">
 <meta charset="UTF-8">
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://script.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://script.google.com https://docs.google.com https://script.googleusercontent.com https://*.supabase.co; img-src 'self' https://s3.tradingview.com https://obujqvqqmyfcfflhqvud.supabase.co; frame-src 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://script.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://*.supabase.co; img-src 'self' https://s3.tradingview.com https://obujqvqqmyfcfflhqvud.supabase.co; frame-src 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BELFED ANALYTICS | LIVE TRADE TRACKER</title>
 <style>
@@ -321,7 +321,7 @@ footer{text-align:center;margin-top:60px;padding-top:18px;border-top:1px solid #
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="belfed-analytics.js"></script>
 <script src="belfed-auth.js"></script>
-<script src="member-trade-history.js?v=20261102" defer></script>
+<script src="member-trade-history.js?v=20261223" defer></script>
 <script src="belfed-account-menu.js"></script>
 <script>
   // Auth gate: show "Sign in required" overlay if not signed in
@@ -402,13 +402,114 @@ footer{text-align:center;margin-top:60px;padding-top:18px;border-top:1px solid #
   })();
 
   // --- Dashboard page callbacks ---
+// A dashboard document belongs to one identity: window._pageUid is undefined
+// (not known yet), null (no session) or the user id. When a member's page
+// gets "nobody" or another member, the document is left at once, in the auth
+// event itself: hidden, wiped and replaced by a fresh load. Nothing is cleaned
+// in place for the next visitor.
+function wipeAndHide() {
+  window._leaving = true;
+  try { document.documentElement.style.display = 'none'; } catch (e) {}
+  try { resetMemberFeed(); } catch (e) {}
+}
+function leaveDocument() {
+  if (window._leaving) return;
+  wipeAndHide();
+  // One reload a minute per tab; otherwise go to the sign-in page, which is
+  // another document, so the page cannot reload in a loop.
+  var fresh = false;
+  try {
+    var now = Date.now(), last = Number(sessionStorage.getItem('bfd_member_reload')) || 0;
+    if (now - last >= 60000) { sessionStorage.setItem('bfd_member_reload', String(now)); fresh = true; }
+  } catch (e) {}
+  if (fresh) window.location.reload(); else window.location.replace('/members.html');
+}
+function memberDataHeld() {
+  try { return !!(window._memberAccess || window._feedAuth === true || (window.__BFD_MTH__ && window.__BFD_MTH__.hasData && window.__BFD_MTH__.hasData())); } catch (e) { return false; }
+}
+// Returns true when the document is being left. fromLoad: called by the feed
+// load itself, which already runs under the new session.
+function noteIdentity(uid, fromLoad) {
+  if (window._leaving) return true;
+  uid = uid || null;
+  var prev = window._pageUid;
+  if (typeof prev === 'string') {
+    if (uid === prev) return false;
+    leaveDocument();
+    return true;
+  }
+  // Nobody now, yet this document holds what a session loaded before the
+  // identity was learnt.
+  if (!uid && memberDataHeld()) { leaveDocument(); return true; }
+  window._pageUid = uid;
+  if (prev === null && uid) {
+    // Signed in on a page that had no session: what was asked without it is
+    // asked again, and the history card starts over under the session.
+    var busy = !fromLoad && cancelFeedLoad();
+    try { if (window.__BFD_MTH__ && window.__BFD_MTH__.reset) window.__BFD_MTH__.reset(); } catch (e) {}
+    if (busy) init();
+  }
+  return false;
+}
+// Asks the auth library who is signed in now. An answer with an error says
+// nothing about the identity and is ignored.
+function askIdentity() {
+  var c = window.supaClient;
+  if (window._leaving || !c || !c.auth || !c.auth.getSession) return;
+  try {
+    c.auth.getSession().then(function (r) {
+      if (r && r.data && (r.data.session || !r.error)) noteIdentity(r.data.session && r.data.session.user ? r.data.session.user.id : null);
+    }, function () {});
+  } catch (e) {}
+}
+function watchIdentity() {
+  if (window._idWatch) return;
+  var c = window.supaClient;
+  if (!c || !c.auth || !c.auth.onAuthStateChange) return;
+  window._idWatch = true;
+  c.auth.onAuthStateChange(function (event, session) {
+    noteIdentity(session && session.user ? session.user.id : null);
+  });
+  // The identity is learnt at once, without waiting for the first event.
+  askIdentity();
+}
+watchIdentity();
+window.addEventListener('load', watchIdentity);
+// A tab shown again asks anew: the session may have ended elsewhere without
+// an event reaching this document.
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') askIdentity(); });
+window.addEventListener('focus', askIdentity);
+// A page restored from the back/forward cache still holds what it showed.
+window.addEventListener('pageshow', function (e) {
+  if (!e.persisted) return;
+  wipeAndHide();
+  window.location.reload();
+});
 function onAuthReady(profile, session, entitlement) {
+  watchIdentity();
+  if (noteIdentity(session && session.user ? session.user.id : null)) return;
+  // Same member, access was granted on this page and is gone now.
+  if (!entitlement.access && window._memberAccess) { leaveDocument(); return; }
   if (window.BelfedAccountMenu) window.BelfedAccountMenu.update(profile, session, entitlement);
-  if (entitlement.access) { showDashboard(); }
-  else { showExpired(); if (window.belfedTrack) window.belfedTrack('trial_expired', { page: 'dashboard' }); }
+  if (entitlement.access) { window._memberAccess = true; showDashboard(); }
+  else { resetMemberFeed(); showExpired(); if (window.belfedTrack) window.belfedTrack('trial_expired', { page: 'dashboard' }); }
 }
 function onAuthSignedOut() {
-      if (window.tokenAccess) return;
+  watchIdentity();
+  if (noteIdentity(null)) return;
+  if (window.tokenAccess) {
+    // Shared-link visitor: the dashboard stays, the feed is read again without
+    // a session (closed trades and the sign-in hint). Nothing to redo when the
+    // load on screen was already made without one.
+    if (window._feedAuth === false) return;
+    resetMemberFeed();
+    document.getElementById('loginScreen').style.display='none';
+    document.getElementById('expiredScreen').style.display='none';
+    document.getElementById('dashboardContainer').style.display='block';
+    init();
+    return;
+  }
+  resetMemberFeed();
   document.getElementById('loginScreen').style.display='flex';
   document.getElementById('dashboardContainer').style.display='none';
   document.getElementById('expiredScreen').style.display='none';
@@ -449,11 +550,14 @@ async function saveTelegramId() {
   if (!res.error) { saved.style.display='inline'; st.textContent=''; currentProfile.telegram_id=val; }
   else { st.textContent='Error saving'; }
 }
-var SHEET_ID='1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo';
 var GID='0';
 var CRYPTO_GID='1219794768';
 var currentTab='equities';
-var CSVURL='https://docs.google.com/spreadsheets/d/'+SHEET_ID+'/gviz/tq?tqx=out:csv&gid='+GID+'&single=true';
+// Trade ledger is read through the trades-feed function. With a member session
+// it returns every row; without one only closed trades (see init()).
+var FEED_URL='https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/trades-feed?gid=';
+var CSVURL=FEED_URL+GID;
+var OPEN_SIGNIN_HINT='Open trades are available to members after sign-in. <a class="tv-link" href="/members.html">Sign in</a>';
 var YAHOO_PROXY='https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/market-quotes';
 // CoinGecko fallback for crypto tickers Yahoo doesn't resolve.
 // Key = ticker as it appears in the Sheet (uppercase). Value = CoinGecko coin id.
@@ -483,12 +587,17 @@ function buildTelegramUrl(messageId){var id=String(messageId||'').trim();if(!/^\
 function telegramLink(url){if(!/^https:\/\/t\.me\//.test(url||''))return '\u2014';return '<a class="tv-link" href="'+url+'" target="_blank" rel="noopener" aria-label="Open the position opening message in Telegram">\u2197 Open</a>';}
 function normalizedTradeDate(value){if(!value)return '';var raw=String(value).trim();var m=raw.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);if(m){var y=m[3].length===2?'20'+m[3]:m[3];return y+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');}var d=new Date(raw);if(isNaN(d.getTime()))return '';var parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);var out={};parts.forEach(function(p){out[p.type]=p.value;});return out.year+'-'+out.month+'-'+out.day;}
 function openLinkKey(assetClass,ticker,direction,date){return [assetClass,String(ticker||'').trim().toUpperCase(),String(direction||'').trim().toLowerCase(),normalizedTradeDate(date)].join('|');}
-async function enrichOpenTelegramLinks(trades){if(!window.supaClient)return;var assetClass=currentTab==='crypto'?'crypto':'stock';try{var res=await window.supaClient.rpc('get_open_position_links');if(res.error)throw res.error;var links={};(res.data||[]).forEach(function(row){links[openLinkKey(row.asset_class,row.ticker,row.direction,row.opened_at)]=row;});trades.forEach(function(t){var row=links[openLinkKey(assetClass,t.ticker,t.dir,t.entryDate)];if(!row)return;var messageId=row.message_id_en;if(messageId)t.tgUrl=buildTelegramUrl(messageId);});}catch(err){console.warn('Could not load Telegram opening links:',err);}}
+async function enrichOpenTelegramLinks(trades){if(!window.supaClient)return;var seq=window._feedSeq;var assetClass=currentTab==='crypto'?'crypto':'stock';try{var res=await window.supaClient.rpc('get_open_position_links');if(seq!==window._feedSeq)return;if(res.error)throw res.error;var links={};(res.data||[]).forEach(function(row){links[openLinkKey(row.asset_class,row.ticker,row.direction,row.opened_at)]=row;});trades.forEach(function(t){var row=links[openLinkKey(assetClass,t.ticker,t.dir,t.entryDate)];if(!row)return;var messageId=row.message_id_en;if(messageId)t.tgUrl=buildTelegramUrl(messageId);});}catch(err){console.warn('Could not load Telegram opening links:',err);}}
 function parseCSV(text){var rows=[],row=[],field='',inQ=false;for(var i=0;i<text.length;i++){var c=text[i],nx=text[i+1];if(inQ){if(c==='"'&&nx==='"'){field+='"';i++;}else if(c==='"'){inQ=false;}else{field+=c;}}else{if(c==='"'){inQ=true;}else if(c===','){row.push(field);field='';}else if(c==='\n'){row.push(field);rows.push(row);row=[];field='';if(nx==='\r')i++;}else if(c==='\r'){row.push(field);rows.push(row);row=[];field='';if(nx==='\n')i++;}else{field+=c;}}}if(field||row.length){row.push(field);rows.push(row);}return rows;}
 function buildTrades(rows){var headerIdx=-1;for(var i=0;i<rows.length;i++){var r=rows[i];if(r.some(function(c){return c.trim()==='Ticker';})&&r.some(function(c){return c.trim()==='Direction';})){headerIdx=i;break;}}if(headerIdx<0)throw new Error('Header row not found');var trades=[];for(var i=headerIdx+1;i<rows.length;i++){var r=rows[i];var ticker=(r[1]||'').trim();if(!ticker)continue;var status=(r[3]||'').trim();if(!status)continue;var _msRaw=((currentTab==='crypto')?(r[14]||''):(r[19]||'')).trim().toLowerCase();var _msYes=(_msRaw==='yes'||_msRaw==='y'||_msRaw==='true'||_msRaw==='1'||_msRaw==='•'||_msRaw==='●');trades.push({ticker:ticker,dir:(r[2]||'').trim(),status:status.toLowerCase(),entryDate:(r[4]||'').trim(),exitDate:(r[5]||'').trim(),entry:parseNum(r[6]),riskLevel:parseNum(r[7]),exit:parseNum(r[8]),result:parseNum(r[9]),tvUrl:(r[10]||'').trim(),tgUrl:(r[12]||'').trim(),membersSignal:_msYes,livePrice:NaN});}return trades;}async function fetchLivePrices(trades){
+// A price run belongs to one feed load; once that load is replaced it must not
+// write prices, the note or rows any more.
+var seq=window._feedSeq;
 var openTrades=trades.filter(function(t){return isActiveStatus(t.status);});
 var uniqueTickers=[...new Set(openTrades.map(function(t){return t.ticker;}))];
 var note=document.getElementById('priceNote');
+// No open rows (always so without a session): nothing to ask, no note.
+if(!uniqueTickers.length){note.textContent='';return;}
 var isCrypto=(currentTab==='crypto');
 
 // On the Crypto tab, skip Yahoo entirely and go straight to CoinGecko via
@@ -500,9 +609,11 @@ if(isCrypto){
     var cgUrl='https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/crypto-price?tickers='+encodeURIComponent(uniqueTickers.join(','));
     console.log('[BFD prices] crypto tab - crypto-price url:',cgUrl);
     var cgRes=await fetch(cgUrl,{cache:'no-store'});
+    if(seq!==window._feedSeq)return;
     console.log('[BFD prices] crypto-price status:',cgRes.status);
     if(!cgRes.ok)throw new Error('crypto-price HTTP '+cgRes.status);
     var cgData=await cgRes.json();
+    if(seq!==window._feedSeq)return;
     console.log('[BFD prices] crypto-price data:',cgData);
     var fetched=0;
     uniqueTickers.forEach(function(t){
@@ -514,7 +625,7 @@ if(isCrypto){
     var srcNote='Live prices via CoinGecko';
     if(missingTickers.length){srcNote+='; no data for: '+missingTickers.join(', ')+' (add mapping in crypto-price edge function)';}
     note.textContent=fetched>0?srcNote+' ('+fetched+'/'+uniqueTickers.length+' tickers)':'Could not fetch crypto prices: '+missingTickers.join(', ');
-  }catch(err){console.error('[BFD prices] CoinGecko error:',err);note.textContent='Error fetching crypto prices: '+err.message;}
+  }catch(err){if(seq!==window._feedSeq)return;console.error('[BFD prices] CoinGecko error:',err);note.textContent='Error fetching crypto prices: '+err.message;}
   renderOpenTrades(allTrades);renderOpenedThisWeek(allTrades);renderAlerts(allTrades);renderActionable(allTrades);
   return;
 }
@@ -525,10 +636,13 @@ note.textContent='Fetching live prices via Yahoo Finance...';
 try{
 var url=YAHOO_PROXY+'?symbols='+encodeURIComponent(uniqueTickers.join(','));
 var res=await fetch(url);
+if(seq!==window._feedSeq)return;
 if(!res.ok)throw new Error('HTTP '+res.status);
 var text=await res.text();
+if(seq!==window._feedSeq)return;
 var finalUrl=res.url||url;
 if(text.startsWith('<!DOCTYPE')||text.startsWith('<html')){var redir=await fetch(finalUrl);text=await redir.text();}
+if(seq!==window._feedSeq)return;
 var data=JSON.parse(text);
 var fetched=0;
 var staleSyms=[];
@@ -543,9 +657,11 @@ if(missing.length){
     var cgUrl='https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/crypto-price?tickers='+encodeURIComponent(missing.join(','));
     console.log('[BFD prices] crypto-price url:',cgUrl);
     var cgRes=await fetch(cgUrl,{cache:'no-store'});
+    if(seq!==window._feedSeq)return;
     console.log('[BFD prices] crypto-price status:',cgRes.status);
     if(cgRes.ok){
       var cgData=await cgRes.json();
+      if(seq!==window._feedSeq)return;
       console.log('[BFD prices] crypto-price data:',cgData);
       missing.forEach(function(t){
         var entry=cgData[t.toUpperCase()];
@@ -553,19 +669,19 @@ if(missing.length){
       });
       openTrades.forEach(function(t){if(livePrices[t.ticker])t.livePrice=livePrices[t.ticker];});
     } else { cgError='HTTP '+cgRes.status; }
-  }catch(cgErr){console.error('[BFD prices] CoinGecko fallback error:',cgErr);cgError=cgErr.message||String(cgErr);}
+  }catch(cgErr){if(seq!==window._feedSeq)return;console.error('[BFD prices] CoinGecko fallback error:',cgErr);cgError=cgErr.message||String(cgErr);}
 }
 var srcNote=cgFetched>0?'Live prices via Yahoo Finance + CoinGecko':'Live prices via Yahoo Finance';
 if(staleSyms.length){srcNote+='; last close used for: '+staleSyms.join(', ');}
 if(missing.length && cgFetched<missing.length){srcNote+='; crypto-price failed'+(cgError?' ('+cgError+')':'');}
 note.textContent=fetched>0?srcNote+' ('+fetched+'/'+uniqueTickers.length+' tickers)':'Could not fetch live prices';
-}catch(err){console.error('Yahoo proxy error:',err);note.textContent='Error fetching prices: '+err.message;}
+}catch(err){if(seq!==window._feedSeq)return;console.error('Yahoo proxy error:',err);note.textContent='Error fetching prices: '+err.message;}
 renderOpenTrades(allTrades);renderOpenedThisWeek(allTrades);renderAlerts(allTrades);renderActionable(allTrades);
 }
 function getCurrentPrice(t){if(!isNaN(t.livePrice)&&t.livePrice>0)return t.livePrice;if(!isNaN(t.exit)&&t.exit>0)return t.exit;return NaN;}
 function emptyRow(cols,msg){return '<tr><td colspan="'+cols+'" class="no-data">'+msg+'</td></tr>';}
 function injectGuideAndWatchlist(){ if(document.getElementById('dashGuide'))return; var mc=document.getElementById('mainContent'); var guide='<details id="dashGuide" class="guide-box" open><summary>HOW TO READ THIS DASHBOARD</summary><p>This tracker shows our technical-analysis trade ideas across equities and crypto. Each row is a trade setup with a defined entry price, a protective stop-loss level (<b>Risk Level</b>) and a live market price.</p><ul><li><b>Entry $</b>: the price at which the idea was published.</li><li><b>Current $</b>: live price from Yahoo Finance.</li><li><b>P&L %</b>: unrealized move from entry (for LONG: up is green; for SHORT: down is green).</li><li><b>Risk Level</b>: invalidation / stop-loss price for the idea.</li><li><b>Stop Dist %</b>: distance from current price to the stop. Green = safe buffer, yellow = tight, red = very close / breached.</li></ul><p><b>Status badges</b> help you see at a glance where each idea stands relative to its entry zone:</p><div class="guide-legend"><div class="guide-legend-item"><span class="badge-act">ACT</span> In entry zone: within 3% of entry AND at least 3% above stop.</div><div class="guide-legend-item"><span class="badge-wait">WAIT</span> Outside the entry zone: observe, do not rush.</div><div class="guide-legend-item"><span class="badge-chase">CHASE</span> Price extended &gt;3% from entry: late to join, risk/reward deteriorated.</div><div class="guide-legend-item"><span class="badge-risk">RISK</span> Price at or below the stop-loss level: invalidation risk.</div></div><div class="guide-disclaimer">Educational content only. Nothing on this page is personal investment advice, a solicitation, or a recommendation to buy or sell any security. Markets involve risk; you are solely responsible for your decisions.</div></details>'; var wl='<div id="watchlistSection" class="watchlist-section" style="display:none"><div class="watchlist-title">IN ENTRY ZONE <span class="count-badge" id="watchlistCount">0</span></div><div class="watchlist-sub">Ideas currently inside the defined entry zone (|P&L| \u2264 3% from entry AND \u2265 3% above stop). For observation only, not a buy recommendation.</div><div id="watchlistBody"></div><div class="watchlist-note">This list is generated automatically from the rules above. Always use your own risk management.</div></div>'; mc.insertAdjacentHTML('afterbegin', guide+wl); try{var dg=document.getElementById('dashGuide');if(localStorage.getItem('dashGuideOpen')==='0')dg.removeAttribute('open');dg.addEventListener('toggle',function(){localStorage.setItem('dashGuideOpen',dg.open?'1':'0');});}catch(e){} } function renderActionable(trades){ var wl=document.getElementById('watchlistSection'); if(!wl)return; var open=trades.filter(function(t){return isActiveStatus(t.status)&&t.membersSignal===true;}); var acts=open.filter(function(t){var c=getCurrentPrice(t);var p=calcPnL(t.entry,c,t.dir);var s=calcStopDist(c,t.riskLevel,t.dir);return !isNaN(p)&&!isNaN(s)&&Math.abs(p)<=3&&s>=3;}); document.getElementById('watchlistCount').textContent=acts.length; var body=document.getElementById('watchlistBody'); if(!acts.length){wl.style.display='none';body.innerHTML='';return;} wl.style.display='block'; body.innerHTML='<div class="table-wrap"><table><thead><tr><th>Ticker</th><th>Direction</th><th>Entry $</th><th>Current $</th><th>P&L %</th><th>Stop Dist %</th><th>Entry Date</th><th>History</th></tr></thead><tbody>'+acts.map(function(t){var c=getCurrentPrice(t);var p=calcPnL(t.entry,c,t.dir);var s=calcStopDist(c,t.riskLevel,t.dir);var dc=t.dir.toLowerCase().includes('short')?'dir-short':'dir-long';return '<tr><td class="ticker-cell">'+t.ticker+'</td><td class="'+dc+'">'+t.dir+'</td><td>'+fmtPrice(t.entry)+'</td><td>'+fmtPrice(c)+'</td><td class="'+cls(p)+'">'+fmtPnL(p)+'</td><td class="'+stopCls(s)+'">'+s.toFixed(1)+'%</td><td>'+t.entryDate+'</td><td>'+telegramLink(t.tgUrl)+'</td></tr>';}).join('')+'</tbody></table></div>'; } function actionBadge(pnl,stopDist){if(isNaN(pnl)||isNaN(stopDist))return '<span class="badge-wait" title="Waiting for live price">WAIT</span>';if(stopDist<=0)return '<span class="badge-risk" title="Below stop-loss">RISK</span>';if(Math.abs(pnl)<=3 && stopDist>=3)return '<span class="badge-act" title="Within 3% of entry AND >=3% above stop">ACT</span>';if(pnl>3)return '<span class="badge-chase" title="Price extended >3% from entry - chasing">CHASE</span>';return '<span class="badge-wait" title="Watch - outside actionable zone">WAIT</span>';} function renderOpenRows(rows){
-if(!rows.length)return emptyRow(10,'No open trades');
+if(!rows.length)return emptyRow(10,window._feedPublic?OPEN_SIGNIN_HINT:'No open trades');
 return rows.map(function(t){
 var current=getCurrentPrice(t);var pnl=calcPnL(t.entry,current,t.dir);
 var stopDist=calcStopDist(current,t.riskLevel,t.dir);
@@ -647,7 +763,7 @@ return '<tr data-ticker="'+slEsc(t.ticker)+'" data-dir="'+slEsc(dir)+'" data-dat
 if(foot){foot.hidden=total<=SL_LIMIT;cnt.textContent=SL_TXT.count.replace('{n}',shown).replace('{t}',total);more.textContent=window._bfdLedgerAll?SL_TXT.less:SL_TXT.all.replace('{t}',total);more.setAttribute('aria-expanded',window._bfdLedgerAll?'true':'false');}
 if(!window._bfdLedgerBound&&more){window._bfdLedgerBound=true;more.addEventListener('click',function(){window._bfdLedgerAll=!window._bfdLedgerAll;if(window._bfdTrades)renderYTDScorecard(window._bfdTrades);if(!window._bfdLedgerAll){var box=document.getElementById('scoreLedger');if(box&&box.getBoundingClientRect().top<0)box.scrollIntoView({block:'start'});}});}}
 function renderYTDScorecard(trades){
-var _sp=(function(){try{return localStorage.getItem('bfd_score_period')||'all';}catch(e){return 'all';}})();var _sm=(function(){try{return localStorage.getItem('bfd_score_mode')||'all';}catch(e){return 'all';}})();window._bfdPeriod=_sp;window._bfdMode=_sm;window._bfdTrades=trades;function _pxd(s){if(!s)return null;var p=String(s).split('.');if(p.length!==3)return null;var d=parseInt(p[0],10),m=parseInt(p[1],10)-1,y=parseInt(p[2],10);return isNaN(d)||isNaN(m)||isNaN(y)?null:new Date(y,m,d);}function _fbp(arr,pp){if(pp==='all')return arr;var now=new Date();return arr.filter(function(t){var dt=_pxd(t.exitDate);if(!dt)return false;if(pp==='2025')return dt.getFullYear()===2025;if(pp==='2026')return dt.getFullYear()===2026;if(pp==='month')return dt>=new Date(now.getTime()-30*864e5);if(pp==='qtr')return dt>=new Date(now.getTime()-90*864e5);return true;});}var _allClosed=trades.filter(function(t){if(t.status!=='closed')return false;if(_sm==='members'&&t.membersSignal!==true)return false;return true;});var closed=_fbp(_allClosed,_sp);renderScoreLedger(closed,_sp,_sm);
+var _sp=(function(){try{return localStorage.getItem('bfd_score_period')||'all';}catch(e){return 'all';}})();var _sm=(function(){try{return localStorage.getItem('bfd_score_mode')||'all';}catch(e){return 'all';}})();window._bfdPeriod=_sp;window._bfdMode=_sm;window._bfdTrades=trades.filter(function(t){return t.status==='closed';});function _pxd(s){if(!s)return null;var p=String(s).split('.');if(p.length!==3)return null;var d=parseInt(p[0],10),m=parseInt(p[1],10)-1,y=parseInt(p[2],10);return isNaN(d)||isNaN(m)||isNaN(y)?null:new Date(y,m,d);}function _fbp(arr,pp){if(pp==='all')return arr;var now=new Date();return arr.filter(function(t){var dt=_pxd(t.exitDate);if(!dt)return false;if(pp==='2025')return dt.getFullYear()===2025;if(pp==='2026')return dt.getFullYear()===2026;if(pp==='month')return dt>=new Date(now.getTime()-30*864e5);if(pp==='qtr')return dt>=new Date(now.getTime()-90*864e5);return true;});}var _allClosed=trades.filter(function(t){if(t.status!=='closed')return false;if(_sm==='members'&&t.membersSignal!==true)return false;return true;});var closed=_fbp(_allClosed,_sp);renderScoreLedger(closed,_sp,_sm);
 var results=closed.map(function(t){return t.result;}).filter(function(v){return!isNaN(v);});
 var totalR=results.reduce(function(a,b){return a+b;},0);
 var winners=results.filter(function(v){return v>0;}).length;
@@ -680,22 +796,79 @@ livePrices={};
 document.querySelectorAll('.tab-btn').forEach(function(b){b.classList.remove('active');});
 event.target.classList.add('active');
 GID=tab==='crypto'?CRYPTO_GID:'0';
-CSVURL='https://docs.google.com/spreadsheets/d/'+SHEET_ID+'/gviz/tq?tqx=out:csv&gid='+GID+'&single=true';
+CSVURL=FEED_URL+GID;
 allTrades=[];livePrices={};
 document.getElementById('mainContent').style.display='none';
 document.getElementById('loadingIndicator').style.display='block';
 document.getElementById('errorBox').style.display='none';
 init();
 }
-async function init(){
+// Makes the running load stale and stops its request and its pending retry.
+// Returns whether a load was running.
+function cancelFeedLoad(){
+var busy=!!window._feedBusy;window._feedBusy=false;
+window._feedSeq=(window._feedSeq||0)+1;
+if(window._feedRetry){clearTimeout(window._feedRetry);window._feedRetry=null;}
+if(window._feedAbort){try{window._feedAbort.abort();}catch(e){}window._feedAbort=null;}
+return busy;
+}
+// Forgets everything a member session loaded. A late answer of the cancelled
+// load is dropped by its sequence number.
+function resetMemberFeed(){
+window._memberAccess=false;
+window._feedAuth=null;
+cancelFeedLoad();
+allTrades=[];livePrices={};window._bfdTrades=null;window._feedPublic=true;
+// The history card: its window, loaded positions and pending answers.
+try{if(window.__BFD_MTH__&&window.__BFD_MTH__.reset)window.__BFD_MTH__.reset(!!window._leaving);}catch(e){}
+try{renderOpenTrades(allTrades);renderOpenedThisWeek(allTrades);renderAlerts(allTrades);}catch(e){}
+var note=document.getElementById('priceNote');if(note)note.textContent='';
+document.getElementById('mainContent').style.display='none';
+document.getElementById('errorBox').style.display='none';
+document.getElementById('loadingIndicator').style.display='block';
+}
+// One load = one sequence number, one request, its own retries. A new load
+// (tab switch, sign-in, sign-out) cancels the previous one entirely.
+async function init(attempt){
+if(window._leaving)return;
+attempt=typeof attempt==='number'?attempt:0;
 document.getElementById('currentTime').textContent=mskTime();
+watchIdentity();
+cancelFeedLoad();
+window._feedBusy=true;
+var seq=window._feedSeq;
+var ctl=typeof AbortController==='function'?new AbortController():null;
+window._feedAbort=ctl;
+var timedOut=false;
+// 15 s for one attempt as a whole: the session lookup, the feed request and
+// its body. The limits are literals because the first load can start before
+// the rest of this script has run.
+var timeUp;var limit=new Promise(function(_,rej){timeUp=rej;});limit.catch(function(){});
+var timer=setTimeout(function(){timedOut=true;if(ctl)ctl.abort();timeUp(new Error('timeout'));},15000);
 try{
-var res=await fetch(CSVURL);
+var session=null,known=false;
+try{if(window.supaClient){var sr=await Promise.race([window.supaClient.auth.getSession(),limit]);session=sr&&sr.data?sr.data.session:null;known=!!(sr&&sr.data&&(session||!sr.error));}}catch(e){if(timedOut)throw e;session=null;}
+if(seq!==window._feedSeq)return;
+// The session this load runs under is the identity of the page.
+if(known&&noteIdentity(session&&session.user?session.user.id:null,true))return;
+window._feedAuth=!!(session&&session.access_token);
+var opts=window._feedAuth?{headers:{'Authorization':'Bearer '+session.access_token,'apikey':SUPABASE_KEY},cache:'no-store'}:{};
+if(ctl)opts.signal=ctl.signal;
+var res=await Promise.race([fetch(CSVURL,opts),limit]);
+if(seq!==window._feedSeq)return;
 if(!res.ok)throw new Error('HTTP '+res.status);
-var text=await res.text();
+var feedMode=res.headers.get('x-trades-feed-mode');
+// A signed-in member must get the full ledger. A closed-only answer here would
+// look like "no open trades", so treat it as a failed load and retry.
+if(window._memberAccess&&feedMode!=='full')throw new Error('member feed unavailable');
+var text=await Promise.race([res.text(),limit]);
+clearTimeout(timer);
+if(seq!==window._feedSeq)return;
+window._feedBusy=false;
+window._feedPublic=feedMode!=='full';
 var rows=parseCSV(text);
 allTrades=buildTrades(rows);
-await enrichOpenTelegramLinks(allTrades);
+document.getElementById('errorBox').style.display='none';
 document.getElementById('loadingIndicator').style.display='none';
 document.getElementById('mainContent').style.display='block';
 renderOpenTrades(allTrades);
@@ -705,12 +878,25 @@ renderWeeklyStats(allTrades);
 renderYTDScorecard(allTrades);
 renderAlerts(allTrades);
 fetchLivePrices(allTrades);
+// Message links come after the table is on screen and never hold it back.
+if(!window._feedPublic)enrichOpenTelegramLinks(allTrades).then(function(){if(seq!==window._feedSeq)return;renderOpenTrades(allTrades);renderOpenedThisWeek(allTrades);},function(){});
 }catch(err){
+clearTimeout(timer);
+if(seq!==window._feedSeq)return;
 console.error('Init error:',err);
+if(attempt<2){
+window._feedRetry=setTimeout(function(){window._feedRetry=null;if(seq===window._feedSeq)init(attempt+1);},1500);
+return;
+}
+// Last attempt of this load failed: show the error alone, never next to rows
+// of an earlier load.
+window._feedBusy=false;
+allTrades=[];livePrices={};window._bfdTrades=null;
 document.getElementById('loadingIndicator').style.display='none';
+document.getElementById('mainContent').style.display='none';
 var errBox=document.getElementById('errorBox');
-errBox.textContent='Error loading trade data: '+err.message;
-if((window._initTries=(window._initTries||0)+1)<3){setTimeout(init,1500);}
+errBox.textContent='Error loading trade data: '+(timedOut?'timeout':err.message);
+errBox.style.display='block';
 }
 }
 document.getElementById('searchTicker').addEventListener('input',function(){renderOpenTrades(allTrades);});

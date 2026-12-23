@@ -1,7 +1,7 @@
 // Regression test for the results-page CSV parser (parseCSV) embedded in
 // trades.html and equities-trades.html.
 //
-// Bug reproduced here: the sheet's gviz CSV export quotes a multi-line "note"
+// Bug reproduced here: the ledger CSV (trades-feed) quotes a multi-line "note"
 // cell (col N / idx 13). The previous parser split the text on newlines FIRST
 // and parsed each physical line on its own, so a quoted field containing a
 // newline tore one logical record across two lines and shifted every later
