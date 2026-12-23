@@ -2,8 +2,9 @@
 """
 Rebuild the BELFED_CHART_DATA JavaScript literal on the landing page.
 
-Source of truth: public Google Sheet
-  https://docs.google.com/spreadsheets/d/1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo/
+Source of truth: the trade ledger, read through the trades-feed function
+(public mode: closed trades only; the sheet itself is not readable directly)
+  https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/trades-feed?gid=<gid>
   gid=0            → equities  (SPY benchmark)
   gid=1219794768   → crypto    (BTC benchmark)
 
@@ -40,11 +41,9 @@ INDEX_HTML = REPO_ROOT / "index.html"
 
 # ---------- Source ----------
 
-SHEET_ID = "1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo"
-SHEET_URL = (
-    "https://docs.google.com/spreadsheets/d/{sid}/gviz/tq?"
-    "tqx=out:csv&gid={gid}&single=true"
-)
+# trades-feed returns the tab as CSV. Called without a session it serves the
+# public mode (header + closed trades), which is all this builder consumes.
+FEED_URL = "https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/trades-feed?gid={gid}"
 GID_EQUITIES = "0"
 GID_CRYPTO = "1219794768"
 
@@ -103,10 +102,10 @@ def _http_get(url: str, timeout: int = 30) -> str:
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8")
 
-# ---------- Load from Google Sheet ----------
+# ---------- Load from the trades feed ----------
 
 def fetch_sheet(gid: str) -> list[list[str]]:
-    url = SHEET_URL.format(sid=SHEET_ID, gid=gid)
+    url = FEED_URL.format(gid=gid)
     text = _http_get(url)
     return list(csv.reader(io.StringIO(text)))
 
@@ -244,9 +243,9 @@ def _filter(trades, s: date, e: date):
     return [(d, r) for d, r in trades if s <= d <= e]
 
 def build_all():
-    print("Fetching Google Sheet (equities) ...", flush=True)
+    print("Fetching trades feed (equities) ...", flush=True)
     eq_rows = fetch_sheet(GID_EQUITIES)
-    print("Fetching Google Sheet (crypto)   ...", flush=True)
+    print("Fetching trades feed (crypto)   ...", flush=True)
     cr_rows = fetch_sheet(GID_CRYPTO)
 
     eq_trades = sheet_trades(eq_rows)
@@ -301,7 +300,7 @@ def write_if_changed(path: Path, new_content: str) -> bool:
 # ---------- CLI ----------
 
 def main():
-    ap = argparse.ArgumentParser(description="Rebuild landing chart from Google Sheet.")
+    ap = argparse.ArgumentParser(description="Rebuild landing chart from the trade ledger feed.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Print stats, do not write anything")
     ap.add_argument("--check", action="store_true",
@@ -317,7 +316,7 @@ def main():
     html_changed = new_html != html
 
     print("=== BELFED_CHART_DATA rebuilt ===")
-    print("Source: Google Sheet (equities gid=0, crypto gid=1219794768)")
+    print("Source: trades-feed (equities gid=0, crypto gid=1219794768)")
     print("Bench:  yfinance SPY + BTC-USD")
     for k, v in data.items():
         print(

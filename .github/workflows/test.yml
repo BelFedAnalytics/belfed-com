@@ -44,5 +44,11 @@ jobs:
         run: node --check build_trades_fallback.js
       - name: Run offline fallback dot-parity tests
         run: node tests/fallback-dots.test.js
+      - name: Run trade-ledger publication guard tests
+        run: node tests/trades-feed.test.js
+      - name: Run dashboard feed-state tests
+        run: node tests/dashboard-feed-state.test.js
+      - name: Run dashboard open-links tests
+        run: node tests/dashboard-open-links.test.js
       - name: Run video-review provider safety tests
         run: node --test tests/video-reviews.test.js

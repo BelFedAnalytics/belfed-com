@@ -1726,7 +1726,7 @@
       });
       return {total_r:total,n_trades:count,win_rate:count?100*wins/count:0};
     }
-    function sheet(gid){return fetch('https://docs.google.com/spreadsheets/d/1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo/gviz/tq?tqx=out:csv&gid='+gid+'&single=true').then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text();}).then(parseCSV);}
+    function sheet(gid){return fetch('https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/trades-feed?gid='+gid).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text();}).then(parseCSV);}
     render(BELFED_CHART_DATA);
     Promise.all([sheet('0'),sheet('1219794768')]).then(function(rows){
       render({eq_2026:aggregate(rows[0],2026),eq_2025:aggregate(rows[0],2025),cr_all:aggregate(rows[1],null)});

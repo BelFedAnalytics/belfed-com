@@ -90,7 +90,9 @@ EXECUTION`, and `RESULT CALCULATION`.
 `.github/workflows/refresh-review-manifest.yml` (daily 06:23 UTC +
 `workflow_dispatch`) runs `refresh_review_manifest.js`, which:
 
-1. reads the live ledger worksheets from the public gviz CSV export (no secret),
+1. reads the ledger worksheets from the `trades-feed` function in its public
+   mode (header and closed trades only, no secret) and places each row by
+   content at the index named by `sheet_row_id`,
 2. reads the subscriber-signal lifecycle through the token-gated Supabase RPC
    `export_review_card_data`, which returns only closed archived positions with
    the card fields already whitelisted server-side (the same whitelist is
